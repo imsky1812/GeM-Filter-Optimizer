@@ -1,0 +1,385 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>GeM Optimizer Runbook</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Cormorant+Garamond:wght@600;700&family=Jost:wght@400;500;600&family=Space+Mono:wght@400;700&display=swap">
+<style>
+/* Layout: one reading column (~68ch) with a status band on top; steps are real
+   sequences, so they are numbered; everything else uses plain section rules. */
+:root {
+  --bg: #fbfafa;
+  --surface: #f3f0f0;
+  --line: #e2dcdc;
+  --fg: #1d1a1b;
+  --muted: #5d5557;
+  --accent: #c4222d;
+  --accent-soft: #fbe9ea;
+  --ok: #1f7a4a;
+  --ok-soft: #e4f3ea;
+  --wait: #8a5a00;
+  --wait-soft: #fbf0d9;
+  --block: #a1262f;
+  --block-soft: #f9e4e5;
+  --code-bg: #1e1b1c;
+  --code-fg: #f1ecec;
+  --font-display: "Cormorant Garamond", "Iowan Old Style", Georgia, serif;
+  --font-body: "Jost", "Segoe UI", system-ui, sans-serif;
+  --font-mono: "Space Mono", ui-monospace, "Cascadia Code", Consolas, monospace;
+  color-scheme: light;
+}
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) {
+    --bg: #121012; --surface: #1b181a; --line: #2e292c; --fg: #ece6e7; --muted: #a79da0;
+    --accent: #f05a62; --accent-soft: #2c1517; --ok: #5fd08f; --ok-soft: #14271c;
+    --wait: #f0c060; --wait-soft: #2a2213; --block: #ff8a8f; --block-soft: #2d1416;
+    --code-bg: #0b0a0b; --code-fg: #ece6e7; color-scheme: dark;
+  }
+}
+:root[data-theme="dark"] {
+  --bg: #121012; --surface: #1b181a; --line: #2e292c; --fg: #ece6e7; --muted: #a79da0;
+  --accent: #f05a62; --accent-soft: #2c1517; --ok: #5fd08f; --ok-soft: #14271c;
+  --wait: #f0c060; --wait-soft: #2a2213; --block: #ff8a8f; --block-soft: #2d1416;
+  --code-bg: #0b0a0b; --code-fg: #ece6e7; color-scheme: dark;
+}
+
+body {
+  background: var(--bg);
+  color: var(--fg);
+  font-family: var(--font-body);
+  font-size: 16.5px;
+  line-height: 1.65;
+  padding-left: max(16px, env(safe-area-inset-left, 0px));
+  padding-right: max(16px, env(safe-area-inset-right, 0px));
+  padding-block: 40px 72px;
+}
+.wrap { max-width: 46rem; margin-inline: auto; display: flex; flex-direction: column; gap: 56px; }
+section { display: flex; flex-direction: column; gap: 18px; min-width: 0; }
+
+h1, h2, h3 { font-family: var(--font-display); font-weight: 700; line-height: 1.12; text-wrap: balance; margin: 0; }
+h1 { font-size: clamp(2.4rem, 6vw, 3.3rem); letter-spacing: -0.01em; }
+h2 { font-size: clamp(1.7rem, 4vw, 2.15rem); padding-top: 14px; border-top: 1px solid var(--line); }
+h3 { font-size: 1.35rem; margin-top: 8px; }
+p, ul, ol { margin: 0; }
+p, li { max-width: 68ch; }
+a { color: var(--accent); text-underline-offset: 3px; }
+a:focus-visible, button:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; border-radius: 4px; }
+strong { font-weight: 600; }
+.label {
+  font-family: var(--font-mono); font-size: 0.72rem; letter-spacing: 0.12em; text-transform: uppercase; color: var(--muted);
+}
+.lede { color: var(--muted); font-size: 1.08rem; }
+.meta { display: flex; flex-wrap: wrap; gap: 6px 18px; font-family: var(--font-mono); font-size: 0.8rem; color: var(--muted); }
+code, kbd {
+  font-family: var(--font-mono); font-size: 0.86em; background: var(--surface); border: 1px solid var(--line);
+  padding: 0.05em 0.35em; border-radius: 4px; overflow-wrap: anywhere;
+}
+
+/* Status band */
+.status { display: grid; grid-template-columns: repeat(auto-fit, minmax(17rem, 1fr)); gap: 12px; }
+.status-item {
+  background: var(--surface); border: 1px solid var(--line); border-radius: 10px; padding: 16px 18px;
+  display: flex; flex-direction: column; gap: 8px; min-width: 0;
+}
+.status-item h3 { margin: 0; font-size: 1.25rem; }
+.status-item p { font-size: 0.95rem; color: var(--muted); }
+.chip {
+  align-self: flex-start; font-family: var(--font-mono); font-size: 0.72rem; font-weight: 700; letter-spacing: 0.06em;
+  text-transform: uppercase; padding: 3px 9px; border-radius: 999px;
+}
+.chip.wait { color: var(--wait); background: var(--wait-soft); }
+.chip.block { color: var(--block); background: var(--block-soft); }
+.chip.ok { color: var(--ok); background: var(--ok-soft); }
+
+/* Findings and checklists */
+.callout { border: 1px solid var(--line); border-radius: 10px; padding: 16px 18px; display: flex; flex-direction: column; gap: 8px; }
+.callout.key { background: var(--accent-soft); border-color: transparent; }
+.callout .label { color: var(--accent); }
+ul.plain { padding-left: 1.2em; display: flex; flex-direction: column; gap: 6px; }
+ul.checks { list-style: none; padding: 0; display: flex; flex-direction: column; gap: 8px; }
+ul.checks li { display: grid; grid-template-columns: 1.6rem 1fr; gap: 6px; align-items: baseline; }
+ul.checks .mark { font-family: var(--font-mono); font-weight: 700; }
+ul.checks .done { color: var(--ok); }
+ul.checks .todo { color: var(--wait); }
+
+/* Numbered steps: these are real sequences */
+ol.steps { list-style: none; counter-reset: step; padding: 0; display: flex; flex-direction: column; gap: 18px; }
+ol.steps > li { counter-increment: step; display: grid; grid-template-columns: 2.4rem 1fr; gap: 4px 14px; }
+ol.steps > li::before {
+  content: counter(step); font-family: var(--font-display); font-weight: 700; font-size: 1.6rem; line-height: 1.1;
+  color: var(--accent); text-align: right;
+}
+ol.steps > li > div { min-width: 0; display: flex; flex-direction: column; gap: 6px; }
+.who { font-family: var(--font-mono); font-size: 0.7rem; letter-spacing: 0.1em; text-transform: uppercase; }
+.who.you { color: var(--accent); }
+.who.claude { color: var(--muted); }
+
+/* Tables */
+.table-wrap { overflow-x: auto; border: 1px solid var(--line); border-radius: 10px; }
+table { border-collapse: collapse; width: 100%; font-size: 0.93rem; }
+th, td { text-align: left; padding: 9px 14px; border-bottom: 1px solid var(--line); vertical-align: top; }
+th { font-family: var(--font-mono); font-size: 0.72rem; letter-spacing: 0.08em; text-transform: uppercase; color: var(--muted); font-weight: 400; background: var(--surface); }
+tr:last-child td { border-bottom: 0; }
+td.num { font-variant-numeric: tabular-nums; white-space: nowrap; }
+
+/* Code blocks with copy */
+.code { position: relative; background: var(--code-bg); color: var(--code-fg); border-radius: 10px; min-width: 0; }
+.code pre { margin: 0; padding: 16px 18px; padding-right: 76px; overflow-x: auto; font-family: var(--font-mono); font-size: 0.84rem; line-height: 1.6; }
+.code button {
+  position: absolute; top: 10px; right: 10px; font-family: var(--font-mono); font-size: 0.72rem; letter-spacing: 0.05em;
+  background: transparent; color: var(--code-fg); border: 1px solid #ffffff40; border-radius: 6px; padding: 4px 9px; cursor: pointer;
+}
+.code button:hover { border-color: #ffffff90; }
+
+/* Architecture flow */
+.flow { display: flex; flex-wrap: wrap; align-items: stretch; gap: 8px; }
+.node { flex: 1 1 9rem; min-width: 0; border: 1px solid var(--line); border-radius: 10px; padding: 12px 14px; background: var(--surface); display: flex; flex-direction: column; gap: 4px; }
+.node strong { font-size: 0.98rem; }
+.node span { font-size: 0.82rem; color: var(--muted); }
+.node.host { border-color: var(--accent); }
+.arrow { align-self: center; color: var(--muted); font-family: var(--font-mono); }
+@media (max-width: 640px) {
+  .flow { flex-direction: column; }
+  .arrow { transform: rotate(90deg); align-self: flex-start; margin-left: 18px; }
+}
+@media (prefers-reduced-motion: reduce) { * { transition: none !important; } }
+</style>
+<style>body { margin: 0; }</style>
+</head>
+<body>
+<div class="wrap">
+
+  <header style="display:flex;flex-direction:column;gap:14px">
+    <span class="label">GeM Filter Optimizer · Engineering notes</span>
+    <h1>GeM Optimizer Runbook</h1>
+    <p class="lede">Where the location filter and the deployment stand, what we found, and every remaining step, with who does it.</p>
+    <div class="meta">
+      <span>Updated 18 Oct 2026</span>
+      <span>Repo: imsky1812/GeM-Filter-Optimizer</span>
+      <span>Latest commit: 91804a9</span>
+    </div>
+  </header>
+
+  <section aria-labelledby="now">
+    <h2 id="now">Where things stand</h2>
+    <div class="status">
+      <div class="status-item">
+        <span class="chip block">Waiting on GeM login</span>
+        <h3>Location filter</h3>
+        <p>The tool's location dropdown has no effect today. GeM only exposes its location filter to logged-in accounts, so the next step is capturing it from a logged-in session.</p>
+      </div>
+      <div class="status-item">
+        <span class="chip wait">Waiting on Oracle VM</span>
+        <h3>Deployment</h3>
+        <p>Code, container and server setup are ready and pushed. Vercel is signed in and linked. The free Oracle Cloud VM still needs to be created.</p>
+      </div>
+    </div>
+  </section>
+
+  <!-- ───────────────────────── Location filter ───────────────────────── -->
+
+  <section aria-labelledby="loc">
+    <h2 id="loc">Part 1 · The location filter</h2>
+
+    <h3>What the tool does today</h3>
+    <p>The tool offers <strong>All India</strong> plus every state and union territory (<code>GET /api/locations</code>). When a state is chosen, every search engine passes it to GeM as <code>localized_search=&lt;state name&gt;</code>, for example <code>localized_search=Maharashtra</code>. It is sent from four places: <code>niche_search.py</code>, <code>chain_hunt.py</code>, <code>crawler.py</code> and <code>scraper.py</code>.</p>
+
+    <h3>What we found</h3>
+    <p>We asked GeM the same question about Revolving Chair (V5) with and without a state. The answer never changed, not even for a state that does not exist.</p>
+    <div class="table-wrap">
+      <table>
+        <thead><tr><th>Location sent</th><th>Listings</th><th>Cheapest</th><th>Top 3 listings</th></tr></thead>
+        <tbody>
+          <tr><td>None (All India)</td><td class="num">48,577</td><td class="num">₹2,500</td><td>baseline</td></tr>
+          <tr><td>Maharashtra</td><td class="num">48,577</td><td class="num">₹2,500</td><td>identical</td></tr>
+          <tr><td>Delhi</td><td class="num">48,577</td><td class="num">₹2,500</td><td>identical</td></tr>
+          <tr><td>Kerala</td><td class="num">48,577</td><td class="num">₹2,500</td><td>identical</td></tr>
+          <tr><td>Ladakh</td><td class="num">48,577</td><td class="num">₹2,500</td><td>identical</td></tr>
+          <tr><td>Lakshadweep</td><td class="num">48,577</td><td class="num">₹2,500</td><td>identical</td></tr>
+          <tr><td>NotAState</td><td class="num">48,577</td><td class="num">₹2,500</td><td>identical</td></tr>
+        </tbody>
+      </table>
+    </div>
+
+    <div class="callout key">
+      <span class="label">What the parameter really is</span>
+      <p>GeM's search page contains a hidden panel, <code>#filters-localized_search</code>, labelled <strong>"seller registered address"</strong>. So <code>localized_search</code> filters by the state where the <em>seller</em> is registered, not by the buyer's delivery location. When logged out the panel is hidden and empty, which matches what you confirmed: location can only be changed while logged in to GeM.</p>
+    </div>
+
+    <p><strong>Consequence:</strong> anyone who picks a state in the tool gets All-India results without being told. We also don't yet know what value format GeM expects (a code, an ID, or a name in a different form).</p>
+
+    <h3>Steps to fix it</h3>
+    <ol class="steps">
+      <li><div>
+        <span class="who you">You</span>
+        <p>Open the Revolving Chair category on GeM in Chrome and <strong>log in yourself</strong>. Claude never types or sees your password.</p>
+      </div></li>
+      <li><div>
+        <span class="who claude">Claude</span>
+        <p>With Claude in Chrome connected, watch the network traffic while the location filter is used, and record the exact parameter name and the format of its value.</p>
+      </div></li>
+      <li><div>
+        <span class="who claude">Claude</span>
+        <p>Read the full list of options from the now-filled panel: every state and union territory, with the value GeM uses for each.</p>
+      </div></li>
+      <li><div>
+        <span class="who claude">Claude</span>
+        <p>Test that value format <strong>while logged out</strong>, using the same chairs comparison as above. If the listing counts now change per state, the filter works without a login.</p>
+      </div></li>
+      <li><div>
+        <span class="who you">You and Claude</span>
+        <p><strong>Decide.</strong> If it works logged out, carry on to step 6. If GeM requires a login, stop: the server would need your GeM session stored on it, which raises security and terms-of-use questions to settle first.</p>
+      </div></li>
+      <li><div>
+        <span class="who claude">Claude</span>
+        <p>Implement: one shared helper that builds the location parameter, a mapping for every location, the dropdown relabelled as <em>seller's state</em>, tests, and a live check that each location changes the results.</p>
+      </div></li>
+    </ol>
+
+    <h3>If you'd rather capture it yourself (Fiddler or DevTools)</h3>
+    <ol class="plain" style="padding-left:1.2em;display:flex;flex-direction:column;gap:6px">
+      <li>Start Fiddler (with HTTPS decryption on), or open Chrome DevTools → Network.</li>
+      <li>Logged in to GeM, change the location on a category page.</li>
+      <li>Find the request that reloads the listings (it ends in <code>/search</code>, often with <code>format=json</code>).</li>
+      <li>Send Claude its URL and the names of its parameters and values.</li>
+      <li>For cookies and headers, send <strong>only their names, never their values</strong>. The values contain your login session and must not go into chat.</li>
+    </ol>
+
+    <div class="callout">
+      <span class="label">Meanwhile</span>
+      <p>The dropdown currently misleads users. Recommended until the fix lands: hide it, or label it "location filtering coming soon". Not done yet; waiting on your go-ahead.</p>
+    </div>
+  </section>
+
+  <!-- ───────────────────────── Deployment ───────────────────────── -->
+
+  <section aria-labelledby="dep">
+    <h2 id="dep">Part 2 · Deployment</h2>
+
+    <h3>How it fits together</h3>
+    <div class="flow" role="img" aria-label="Browser to Vercel frontend, then over HTTPS to the Oracle VM running Caddy, the API and Chromium, which reaches GeM">
+      <div class="node"><strong>Your browser</strong><span>opens the site</span></div>
+      <div class="arrow" aria-hidden="true">→</div>
+      <div class="node"><strong>Vercel</strong><span>static React frontend, free Hobby plan</span></div>
+      <div class="arrow" aria-hidden="true">→</div>
+      <div class="node host"><strong>Oracle VM, Mumbai</strong><span>Caddy (HTTPS) → API container → headless Chromium</span></div>
+      <div class="arrow" aria-hidden="true">→</div>
+      <div class="node"><strong>GeM</strong><span>mkp.gem.gov.in</span></div>
+    </div>
+
+    <h3>Why it is split in two</h3>
+    <ul class="plain">
+      <li><strong>Vercel can't run the backend.</strong> It drives a real Chromium to get past GeM's firewall, which exceeds Vercel's 250 MB function limit; searches take 6–7 minutes, past the 5-minute cap on the Hobby plan; and the warm browser and caches need a long-running process.</li>
+      <li><strong>Hugging Face is no longer free for this.</strong> Creating the Docker Space returned <code>402 Payment Required</code>: Docker Spaces now need PRO (about $9/month). Nothing was created.</li>
+      <li><strong>Other free hosts are too small.</strong> Render, Railway and Koyeb free tiers give about 512 MB; Chromium plus the search needs roughly 1.5–2 GB.</li>
+      <li><strong>Oracle Cloud's Always Free tier fits.</strong> Up to 24 GB of memory, free indefinitely, and an India region gives GeM an Indian IP address.</li>
+    </ul>
+
+    <h3>Already done</h3>
+    <ul class="checks">
+      <li><span class="mark done">✓</span><span>Backend container: <code>backend/Dockerfile</code> on Playwright's image, pinned to 1.58.0, running as user 1000.</span></li>
+      <li><span class="mark done">✓</span><span>Searches run as background jobs (<code>POST /api/chain-hunt/jobs</code>, then poll), so no proxy can time out a 7-minute request.</span></li>
+      <li><span class="mark done">✓</span><span>Frontend reads the backend address from <code>VITE_API_ORIGIN</code> at build time.</span></li>
+      <li><span class="mark done">✓</span><span>Server setup: <code>deploy/oracle/setup.sh</code> installs Docker, opens ports 80 and 443, and starts the API behind Caddy with an automatic HTTPS certificate on a free <code>&lt;ip&gt;.sslip.io</code> hostname.</span></li>
+      <li><span class="mark done">✓</span><span>Vercel CLI installed and signed in; project <strong>gem-filter-optimizer</strong> linked under team <code>imsky1808</code>.</span></li>
+      <li><span class="mark done">✓</span><span>All of the above committed and pushed (<code>fb2a0a6</code>, <code>91804a9</code>).</span></li>
+    </ul>
+
+    <h3>Steps remaining</h3>
+    <ol class="steps">
+      <li><div>
+        <span class="who you">You</span>
+        <p><strong>Sign up for Oracle Cloud</strong> at <a href="https://signup.cloud.oracle.com">signup.cloud.oracle.com</a>. Choose <strong>India West (Mumbai)</strong> or <strong>India South (Hyderabad)</strong> as the home region. It can't be changed later, and free resources exist only there. A card is needed for verification; Always Free resources aren't charged.</p>
+      </div></li>
+      <li><div>
+        <span class="who you">You</span>
+        <p><strong>Create the VM:</strong> Compute → Instances → Create instance.</p>
+        <ul class="plain">
+          <li>Image: Canonical Ubuntu 24.04</li>
+          <li>Shape: Ampere <code>VM.Standard.A1.Flex</code>, <strong>2 OCPUs, 12 GB</strong> memory</li>
+          <li>Networking: defaults, with a public IPv4 address assigned</li>
+          <li>SSH keys: "Generate a key pair for me", then <strong>save the private key</strong></li>
+          <li>If it says "Out of capacity", switch availability domain or try again later</li>
+        </ul>
+      </div></li>
+      <li><div>
+        <span class="who you">You</span>
+        <p><strong>Open the web ports:</strong> instance → subnet → Default Security List → Add Ingress Rules. Source <code>0.0.0.0/0</code>, protocol TCP, destination ports <code>80,443</code>.</p>
+      </div></li>
+      <li><div>
+        <span class="who you">You</span>
+        <p>Send Claude the VM's <strong>public IP</strong> and the <strong>path of the private key file</strong>.</p>
+      </div></li>
+      <li><div>
+        <span class="who claude">Claude</span>
+        <p>Connect over SSH and run the setup. On the first run the frontend's address isn't known yet, so no origin is passed:</p>
+        <div class="code"><button type="button" data-copy>Copy</button><pre><code>curl -fsSL https://raw.githubusercontent.com/imsky1812/GeM-Filter-Optimizer/main/deploy/oracle/setup.sh -o setup.sh
+bash setup.sh</code></pre></div>
+        <p>It prints the backend origin, for example <code>https://141-148-1-2.sslip.io</code>.</p>
+      </div></li>
+      <li><div>
+        <span class="who claude">Claude</span>
+        <p><strong>Check that GeM accepts the server.</strong> Open <code>/api/health</code>, then run a real category scan from the VM. This is the step that shows whether GeM blocks cloud traffic.</p>
+      </div></li>
+      <li><div>
+        <span class="who claude">Claude</span>
+        <p>Deploy the frontend to Vercel as a <strong>preview</strong>, built against the backend origin:</p>
+        <div class="code"><button type="button" data-copy>Copy</button><pre><code>cd frontend
+vercel deploy -y --no-wait --scope imsky1808 \
+  --build-env VITE_API_ORIGIN=https://&lt;backend-origin&gt;</code></pre></div>
+      </div></li>
+      <li><div>
+        <span class="who claude">Claude</span>
+        <p>Re-run the setup with the Vercel address, so the backend accepts requests from it (CORS):</p>
+        <div class="code"><button type="button" data-copy>Copy</button><pre><code>bash setup.sh https://&lt;your-preview&gt;.vercel.app</code></pre></div>
+      </div></li>
+      <li><div>
+        <span class="who claude">Claude</span>
+        <p>Run a full search in the browser through the Vercel link, then send you the link. A production deploy only happens when you ask for it.</p>
+      </div></li>
+    </ol>
+  </section>
+
+  <!-- ───────────────────────── Risks ───────────────────────── -->
+
+  <section aria-labelledby="risk">
+    <h2 id="risk">Open risks and housekeeping</h2>
+    <div class="table-wrap">
+      <table>
+        <thead><tr><th>Item</th><th>Why it matters</th><th>Action</th></tr></thead>
+        <tbody>
+          <tr><td>GeM may block cloud servers</td><td>The backend is useless if GeM refuses its traffic. An Indian region should help but isn't proven.</td><td>Deployment step 6</td></tr>
+          <tr><td>Location may need a login</td><td>The server would have to hold your GeM session.</td><td>Location step 5</td></tr>
+          <tr><td>Hugging Face token in chat</td><td>It was pasted into the conversation and is no longer needed.</td><td>Revoke it at huggingface.co/settings/tokens</td></tr>
+          <tr><td>DEPLOYMENT_GUIDE.md is out of date</td><td>It recommends free hosts with 512 MB and free Hugging Face Docker, neither of which works now.</td><td>Replace with this runbook</td></tr>
+          <tr><td>First searches are slow</td><td>6–7 minutes on a new category; repeat prices on the same category take about 24 seconds.</td><td>Known; documented</td></tr>
+          <tr><td>"Sellers" column in results</td><td>Counts sellers among the cheapest listings fetched, not the whole niche.</td><td>Relabel or fix</td></tr>
+          <tr><td>Untracked files</td><td>Old scratch files sit in the repo; <code>frontend/.gitignore</code> (from linking Vercel) should be committed.</td><td>Tidy up</td></tr>
+        </tbody>
+      </table>
+    </div>
+  </section>
+
+</div>
+
+<script>
+  document.querySelectorAll("[data-copy]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const code = btn.parentElement.querySelector("code");
+      const done = (text) => { btn.textContent = text; setTimeout(() => (btn.textContent = "Copy"), 1600); };
+      navigator.clipboard.writeText(code.innerText).then(() => done("Copied"), () => {
+        const range = document.createRange();
+        range.selectNodeContents(code);
+        const sel = window.getSelection();
+        sel.removeAllRanges();
+        sel.addRange(range);
+        done("Selected");
+      });
+    });
+  });
+</script>
+</body>
+</html>
