@@ -98,6 +98,9 @@ npm install
 npm run dev
 ```
 
+### Scenario D: Hosted on the internet
+Frontend on Vercel, backend as a Docker container on a VM (Oracle Cloud's Always Free tier fits). The backend can't run on Vercel itself: it needs a real Chromium and searches take minutes. See **[DEPLOYMENT_GUIDE.md](DEPLOYMENT_GUIDE.md)**.
+
 ### Tests
 ```bash
 cd backend
