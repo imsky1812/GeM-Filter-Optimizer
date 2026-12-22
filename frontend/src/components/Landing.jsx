@@ -77,8 +77,8 @@ const FAQ = [
     a: "A specification GeM lets buyers filter by — seat material, print technology, warranty. Buyers narrow to a set of them and then sort by price, so the combination you sit inside decides who you're compared against.",
   },
   {
-    q: "Why are some paths marked unconfirmed?",
-    a: "GeM's search index rejects certain literal filter values, returning nothing for a niche that demonstrably has products in it. Rather than drop those paths or present them as wins, they're flagged so you can check them by hand on GeM.",
+    q: "Why are some filter values listed as unrecognised?",
+    a: "GeM's search index rejects certain literal filter values, returning nothing for a niche that demonstrably has products in it. The search can't use those values, so the results page lists them instead of presenting an empty niche as a win.",
   },
   {
     q: "Which category URLs work?",
@@ -86,7 +86,7 @@ const FAQ = [
   },
   {
     q: "How long does a run take?",
-    a: "A category scan runs about 20 seconds. A chain hunt takes 25–30 seconds and spends roughly 60–80 requests, deliberately paced so GeM's firewall doesn't start rejecting them.",
+    a: "A category scan runs about 20 seconds. A first chain hunt on a category takes about 6–7 minutes, most of it spent reading product pages at a pace GeM accepts. Trying another price soon after is much faster, because GeM's answers are reused for 10–20 minutes.",
   },
   {
     q: "Does it change my listing?",
@@ -233,8 +233,8 @@ export default function Landing({ onLaunch }) {
               </div>
               <span className="lp-div" />
               <div className="lp-stat">
-                <span className="lp-stat-n ok">Live-verified</span>
-                <span className="lp-stat-l">every reported path</span>
+                <span className="lp-stat-n ok">Page-checked</span>
+                <span className="lp-stat-l">prices behind every win</span>
               </div>
             </div>
           </div>
@@ -266,7 +266,7 @@ export default function Landing({ onLaunch }) {
               </div>
 
               <div className="lp-cons-price">
-                <div className="k">YOUR ACHIEVABLE L1 FLOOR</div>
+                <div className="k">YOUR PRICE VS THE NEXT CHEAPEST</div>
                 <div className="lp-price-row">
                   <span className="lp-price">₹1,249</span>
                   <span className="lp-was">₹1,540</span>
@@ -287,7 +287,7 @@ export default function Landing({ onLaunch }) {
               </div>
 
                 <div className="lp-cons-foot">
-                  <span className="m">6 sellers cleared · 62 requests</span>
+                  <span className="m">24 product pages checked</span>
                   <span className="v"><TickCircle /> verified on GeM live</span>
                 </div>
               </div>
@@ -300,16 +300,16 @@ export default function Landing({ onLaunch }) {
         <section className="lp-wrap">
           <div className="lp-metrics lp-rise">
             <div className="lp-metric">
-              <div className="lp-metric-n">600<small> / 47,000</small></div>
-              <div className="lp-metric-l">products sampled per category</div>
+              <div className="lp-metric-n">Whole</div>
+              <div className="lp-metric-l">category searched, not a sample</div>
             </div>
             <div className="lp-metric">
-              <div className="lp-metric-n">3</div>
-              <div className="lp-metric-l">verdicts: WIN · PARTIAL · STUCK</div>
+              <div className="lp-metric-n">220</div>
+              <div className="lp-metric-l">filter combinations tried, at most</div>
             </div>
             <div className="lp-metric">
-              <div className="lp-metric-n">~25–30s</div>
-              <div className="lp-metric-l">to hunt &amp; verify a path</div>
+              <div className="lp-metric-n">~6–7 min</div>
+              <div className="lp-metric-l">for a first hunt, faster on repeats</div>
             </div>
             <div className="lp-metric">
               <div className="lp-metric-n acc">Checked</div>
@@ -409,14 +409,13 @@ export default function Landing({ onLaunch }) {
               <h3>Chain Hunt</h3>
               <div className="lp-tool-kick">FIND THE PATH</div>
               <p>
-                A breadth-first search over golden-filter combinations up to four deep, in memory —
-                then live verification of the strongest candidates against GeM. It reports the best
-                price floor you can actually reach.
+                Combines golden filters up to four deep, asking GeM how many listings match each
+                combination and what the cheapest costs. Then it checks those prices on the product
+                pages and reports the widest niches you'd lead.
               </p>
               <div className="lp-verdicts">
                 <span className="lp-verdict win">WIN</span>
                 <span className="lp-verdict partial">PARTIAL</span>
-                <span className="lp-verdict stuck">STUCK</span>
               </div>
             </article>
 
@@ -458,14 +457,14 @@ export default function Landing({ onLaunch }) {
               <div className="lp-step">
                 <div className="lp-step-n">02</div>
                 <Nodes size={24} color="#F5F5F7" sw={1.7} className="lp-step-ic" />
-                <h4>Hunt chains in memory</h4>
-                <p>A breadth-first search combines filters up to four deep, scoring each path's price floor.</p>
+                <h4>Hunt the combinations</h4>
+                <p>GeM counts and prices each filter combination across the whole category, up to four deep.</p>
               </div>
               <div className="lp-step">
                 <div className="lp-step-n">03</div>
                 <TickCircle size={24} color="#F5F5F7" sw={1.7} className="lp-step-ic" />
-                <h4>Verify against GeM live</h4>
-                <p>The top candidates are re-checked through a real browser, so no path is reported on trust.</p>
+                <h4>Check the real prices</h4>
+                <p>The cheapest listings in each candidate niche are opened, because GeM's search can show old prices.</p>
               </div>
               <div className="lp-step last">
                 <div className="lp-step-n">04</div>
@@ -475,7 +474,7 @@ export default function Landing({ onLaunch }) {
                   <path d="M5 3v16l7-4 7 4V3z" />
                 </svg>
                 <h4>Get checked L1 paths</h4>
-                <p>A ranked, verified list of filter combinations that put your price at L1 — ready to apply.</p>
+                <p>A ranked list of filter combinations that put your price at L1, widest niche first.</p>
               </div>
             </div>
           </div>
@@ -488,42 +487,41 @@ export default function Landing({ onLaunch }) {
               <span className="lp-eyebrow">A real run</span>
               <h2>Watch one go.</h2>
               <p>
-                This is an actual hunt against GeM's printer category — not a mock. The scan
-                samples the catalog, the search combines filters in memory, and every candidate
-                worth reporting is re-checked against GeM before it reaches the screen.
+                These figures come from an actual hunt in GeM's printer category, run in September
+                2026. GeM measured each niche across all 245 listings, and the leading candidates
+                were priced from their product pages.
               </p>
               <p>
-                The numbers move with the category. What doesn't move is the last line: nothing
-                is reported as a win until GeM itself returned it.
+                The numbers move with the category. What doesn't move is the rule: the cheapest
+                listings' product pages are opened before a niche is called a win.
               </p>
             </div>
             <div className="lp-term">
               <div className="lp-term-bar">
-                <span>CHAIN HUNT · computer-printer-v2</span>
-                <span>target ₹10,000</span>
+                <span>CHAIN HUNT · computer-printer</span>
+                <span>target ₹9,000</span>
               </div>
               <div className="lp-term-body">
                 <div className="lp-term-line cmd">
                   <span className="tag">$</span>
-                  <span className="txt">hunt --category computer-printer --target 10000</span>
+                  <span className="txt">hunt --category computer-printer --target 9000</span>
                 </div>
                 <div className="lp-term-line">
                   <span className="tag">scan</span>
-                  <span className="txt">600 products · 11 golden filters indexed</span>
-                  <span className="ms">17.7s</span>
+                  <span className="txt">245 listings in the category</span>
                 </div>
                 <div className="lp-term-line">
                   <span className="tag">hunt</span>
-                  <span className="txt">breadth-first, depth 4 · 61 live checks</span>
-                  <span className="ms">24.9s</span>
+                  <span className="txt">217 niches measured · every combination explored</span>
+                  <span className="ms">~6.5 min</span>
                 </div>
                 <div className="lp-term-line">
                   <span className="tag">verify</span>
-                  <span className="txt">17 paths confirmed · 1 flagged unconfirmed</span>
+                  <span className="txt">123 winning niches · 7 stale prices corrected in the widest</span>
                 </div>
                 <div className="lp-term-line done">
                   <span className="tag">result</span>
-                  <span className="txt">WIN · floor ₹11,210 · 6 sellers in niche</span>
+                  <span className="txt">WIN · print speed 26–30 ppm · 42 listings · next cheapest ₹11,599</span>
                 </div>
               </div>
             </div>
@@ -541,17 +539,17 @@ export default function Landing({ onLaunch }) {
               <span className="lp-eyebrow">Why trust the result</span>
               <h2>Checked, not guessed.</h2>
               <p>
-                A filter path that looks unbeatable in memory can collapse against GeM's live index.
-                So the paths that reach your screen have already survived a real check — and where
-                GeM's index behaves strangely, the tool says so instead of hiding it.
+                GeM's search results can lag behind price cuts, so a niche that looks unbeatable there
+                can already be lost on the product page. The tool checks the pages before calling a
+                win, and where a search has gaps, it says so instead of hiding them.
               </p>
             </div>
             <div className="lp-trust-list">
               <div className="lp-trust-item">
                 <TickCircle size={22} sw={1.9} />
                 <div>
-                  <h4>Live verification, every path</h4>
-                  <p>The in-memory search proposes; a real browser confirms. Reported paths are ones GeM returned.</p>
+                  <h4>Prices from product pages</h4>
+                  <p>Up to 24 of the cheapest listings in each winning niche are opened, and stale search prices are corrected.</p>
                 </div>
               </div>
               <div className="lp-trust-item">
@@ -561,7 +559,7 @@ export default function Landing({ onLaunch }) {
                 </svg>
                 <div>
                   <h4>WAF-aware fetching</h4>
-                  <p>One long-lived headless browser, capped concurrency, staggered requests and cookie refresh — steady, not blocked.</p>
+                  <p>One long-lived headless browser, capped concurrency, slower retries when throttled and cookie refresh — steady, not blocked.</p>
                 </div>
               </div>
               <div className="lp-trust-item">
@@ -571,8 +569,8 @@ export default function Landing({ onLaunch }) {
                   <path d="M10.3 3.9 1.8 18a2 2 0 0 0 1.7 3h17a2 2 0 0 0 1.7-3L13.7 3.9a2 2 0 0 0-3.4 0z" />
                 </svg>
                 <div>
-                  <h4>Unconfirmed leads, surfaced honestly</h4>
-                  <p>When GeM's index rejects a literal filter value, that path is flagged for manual review — never silently dropped or oversold.</p>
+                  <h4>Limits, stated plainly</h4>
+                  <p>Filter values GeM's search doesn't recognise, and combinations left untried, are listed with the results.</p>
                 </div>
               </div>
             </div>

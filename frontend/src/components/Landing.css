@@ -290,7 +290,6 @@
 .lp-verdict { font-family: var(--mono); font-size: 10.5px; font-weight: 700; padding: 3px 8px; border-radius: 6px; }
 .lp-verdict.win { background: rgba(34,197,94,.12); color: var(--ok-bright); }
 .lp-verdict.partial { background: rgba(234,179,8,.12); color: var(--amber); }
-.lp-verdict.stuck { background: rgba(249,115,22,.12); color: var(--danger); }
 
 /* ── HOW ──────────────────────────────────────────────── */
 .lp-how { background: linear-gradient(180deg, transparent, rgba(13,13,18,.72) 30%, rgba(13,13,18,.72) 70%, transparent); border-top: 1px solid #1A1A22; border-bottom: 1px solid #1A1A22; }
@@ -395,7 +394,6 @@
 :root[data-theme="light"] .lp-badge.win { background: rgba(21, 128, 61, .10); border-color: rgba(21, 128, 61, .30); color: #15803D; }
 :root[data-theme="light"] .lp-verdict.win { background: rgba(21, 128, 61, .10); color: #15803D; }
 :root[data-theme="light"] .lp-verdict.partial { background: rgba(161, 98, 7, .12); color: #A16207; }
-:root[data-theme="light"] .lp-verdict.stuck { background: rgba(194, 65, 12, .12); color: #C2410C; }
 :root[data-theme="light"] .lp-stat-n.ok { color: #15803D; }
 :root[data-theme="light"] .lp-how { background: linear-gradient(180deg, transparent, rgba(242,242,246,.78) 30%, rgba(242,242,246,.78) 70%, transparent); border-color: var(--bd); }
 :root[data-theme="light"] .lp-cta-box { background: linear-gradient(135deg, #FFFFFF, #F6F6FA); }
