@@ -1,6 +1,6 @@
 # 🚀 GeM Filter Optimizer
 
-[![License](https://img.shields.io/badge/License-Commercial-blue.svg)](https://opensource.org/licenses/MIT)
+[![License](https://img.shields.io/badge/License-Commercial-blue.svg)](#license)
 [![FastAPI](https://img.shields.io/badge/Backend-FastAPI-009688.svg)](https://fastapi.tiangolo.com/)
 [![React](https://img.shields.io/badge/Frontend-React%2018-61DAFB.svg)](https://reactjs.org/)
 [![Docker](https://img.shields.io/badge/Docker-Ready-2496ED.svg)](https://www.docker.com/)
@@ -201,7 +201,11 @@ See the git history for earlier changes.
 
 ---
 
+<a id="license"></a>
+
 ## ⚖️ Legal & Licensing
+Commercial software, all rights reserved. The source being visible does not grant an open-source license; contact the repository owner for permission to use, copy or redistribute it.
+
 This software is a competitive analysis instrument. It reads publicly accessible, unauthenticated data feeds published by the destination web resources for information synthesis only. The user assumes adherence to target domain guidelines.
 
 ***
