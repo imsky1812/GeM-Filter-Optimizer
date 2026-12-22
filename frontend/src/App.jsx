@@ -1,4 +1,4 @@
-import { useState, useEffect, useRef } from "react";
+import { useState, useRef } from "react";
 import { ArrowLeft } from "@phosphor-icons/react";
 import "./index.css";
 
@@ -58,8 +58,6 @@ export default function App() {
   const [scrapedData, setScrapedData] = useState(null);
   const [scrapeStatus, setScrapeStatus] = useState("idle");
   const [scrapeError, setScrapeError] = useState("");
-  const [locations, setLocations] = useState(["All India"]);
-  const [selectedLocation, setSelectedLocation] = useState("All India");
 
   // Chain Hunt state
   const [chainStatus, setChainStatus] = useState("idle");
@@ -79,8 +77,15 @@ export default function App() {
   const [strikeError, setStrikeError] = useState("");
 
   const [mandatoryFilters, setMandatoryFilters] = useState([]);
-  const [isFilterDropdownOpen, setIsFilterDropdownOpen] = useState(false);
-  const [hoveredFilterKey, setHoveredFilterKey] = useState(null);
+
+  // The seller's own product: read from its GeM link, or described by hand
+  const [productUrl, setProductUrl] = useState("");
+  const [product, setProduct] = useState(null);
+  const [productStatus, setProductStatus] = useState("idle"); // idle | loading | done | error
+  const [productError, setProductError] = useState("");
+  const [ownSpecs, setOwnSpecs] = useState([]);
+  const [recheckingIdx, setRecheckingIdx] = useState(null);
+  const [recheckError, setRecheckError] = useState("");
 
   // Competitor Specs Modal State
   const [selectedCompetitor, setSelectedCompetitor] = useState(null);
@@ -94,6 +99,8 @@ export default function App() {
   const scrapeRequest = useRef(null);
   const chainRequest = useRef(null);
   const strikeRequest = useRef(null);
+  const productRequest = useRef(null);
+  const recheckRequest = useRef(null);
 
   const beginRequest = (ref) => {
     ref.current?.abort();
@@ -111,7 +118,25 @@ export default function App() {
     setFurthestStep((f) => Math.max(f, step));
   };
 
+  const resetProduct = () => {
+    abortRequest(productRequest);
+    setProductUrl("");
+    setProduct(null);
+    setProductStatus("idle");
+    setProductError("");
+    setOwnSpecs([]);
+    setMandatoryFilters([]);
+  };
+
+  const resetRecheck = () => {
+    abortRequest(recheckRequest);
+    setRecheckingIdx(null);
+    setRecheckError("");
+  };
+
   const handleStartOver = () => {
+    resetProduct();
+    resetRecheck();
     abortRequest(scrapeRequest);
     abortRequest(chainRequest);
     abortRequest(strikeRequest);
@@ -128,7 +153,6 @@ export default function App() {
     setStrikeStatus("idle");
     setStrikeResults(null);
     setStrikeError("");
-    setMandatoryFilters([]);
     setActiveTool(null);
     setCurrentStep(1);
     setFurthestStep(1);
@@ -166,18 +190,6 @@ export default function App() {
     }
   };
 
-  // Fetch locations on mount
-  useEffect(() => {
-    fetch(`${BACKEND_URL}/locations`)
-      .then((res) => res.json())
-      .then((data) => {
-        if (data && data.locations) {
-          setLocations(data.locations);
-        }
-      })
-      .catch((err) => console.error("Failed to load locations", err));
-  }, []);
-
   const priceNum = parseInt(sellerPrice) || 0;
 
   const handleScrape = async () => {
@@ -195,6 +207,9 @@ export default function App() {
     setStrikeStatus("idle");
     setStrikeResults(null);
     setFurthestStep(1);
+    // Specs belong to the category they were read against.
+    resetProduct();
+    resetRecheck();
 
     const normalizedUrl = withProtocol(gemUrl);
     if (normalizedUrl !== gemUrl.trim()) setGemUrl(normalizedUrl);
@@ -203,7 +218,7 @@ export default function App() {
       const res = await fetch(`${BACKEND_URL}/scrape`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ url: normalizedUrl, location: selectedLocation }),
+        body: JSON.stringify({ url: normalizedUrl }),
         signal,
       });
       if (!res.ok) throw new Error(await readError(res, "Backend error"));
@@ -245,7 +260,6 @@ export default function App() {
           category_url: categoryUrlForRequest(),
           target_price: priceNum,
           golden_filters: goldenFiltersForRequest(),
-          location: selectedLocation,
         }),
         signal,
       });
@@ -261,8 +275,95 @@ export default function App() {
     }
   };
 
+  const handleReadProduct = async () => {
+    if (!productUrl.trim()) return;
+    const signal = beginRequest(productRequest);
+    setProductStatus("loading");
+    setProduct(null);
+    setProductError("");
+    try {
+      const res = await fetch(`${BACKEND_URL}/my-product`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ product_url: productUrl.trim(), golden_filters: goldenFiltersForRequest() }),
+        signal,
+      });
+      if (!res.ok) throw new Error(await readError(res, "Couldn't read your product"));
+      const data = await res.json();
+      setProduct(data);
+      setProductStatus("done");
+      if (data.price) setSellerPrice((p) => p || String(data.price));
+    } catch (e) {
+      if (e.name === "AbortError") return;
+      setProductError(e.message || "Couldn't read your product");
+      setProductStatus("error");
+    }
+  };
+
+  // Poll a job until it finishes. A dropped poll is retried rather than
+  // failing a search that is still running on the server.
+  const waitForJob = async (jobId, signal) => {
+    let misses = 0;
+    for (;;) {
+      await sleep(JOB_POLL_MS, signal);
+      let job;
+      try {
+        const poll = await fetch(`${BACKEND_URL}/chain-hunt/jobs/${jobId}`, { signal });
+        if (poll.status === 404) {
+          // The server no longer knows this search (restarted, or expired): retrying won't help.
+          const gone = new Error(await readError(poll, "The search was lost"));
+          gone.final = true;
+          throw gone;
+        }
+        if (!poll.ok) throw new Error(await readError(poll, "Chain hunt failed"));
+        job = await poll.json();
+        misses = 0;
+      } catch (err) {
+        if (err.name === "AbortError" || err.final || ++misses >= 5) throw err;
+        continue;
+      }
+      if (job.status === "done") return job.result;
+      if (job.status === "error") throw new Error(job.error || "Chain hunt failed");
+    }
+  };
+
+  // Read one niche again from GeM, right before acting on it.
+  const handleRecheck = async (idx) => {
+    const target = chainResults?.winningPaths?.[idx];
+    if (!target) return;
+    const signal = beginRequest(recheckRequest);
+    setRecheckingIdx(idx);
+    setRecheckError("");
+    try {
+      const res = await fetch(`${BACKEND_URL}/chain-hunt/recheck`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          category_url: categoryUrlForRequest(),
+          target_price: chainResults.targetPrice,
+          filters: target.activeFilters,
+          product_url: chainResults.product?.url || "",
+        }),
+        signal,
+      });
+      if (!res.ok) throw new Error(await readError(res, "Re-check failed"));
+      const fresh = await waitForJob((await res.json()).jobId, signal);
+      if (fresh.status === "UNREACHABLE") throw new Error("GeM didn't answer. The result below is from the earlier search.");
+      setChainResults((r) => ({
+        ...r,
+        winningPaths: r.winningPaths.map((p, i) => (i === idx ? { ...p, ...fresh } : p)),
+      }));
+      setRecheckingIdx(null);
+    } catch (e) {
+      if (e.name === "AbortError") return;
+      setRecheckError(e.message || "Re-check failed");
+      setRecheckingIdx(null);
+    }
+  };
+
   const handleChainHunt = async () => {
     if (!gemUrl.trim() || !priceNum) return;
+    resetRecheck();
     const signal = beginRequest(chainRequest);
     setActiveTool("chainHunt");
     goToStep(4);
@@ -279,8 +380,9 @@ export default function App() {
           category_url: categoryUrlForRequest(),
           target_price: priceNum,
           golden_filters: goldenFiltersForRequest(),
-          location: selectedLocation,
           mandatory_filters: mandatoryFilters,
+          product_url: product?.url || "",
+          own_specs: product ? [] : ownSpecs,
           excluded_filter_keys: ["mse_applicable"],
         }),
         signal,
@@ -288,34 +390,8 @@ export default function App() {
       if (!res.ok) throw new Error(await readError(res, "Chain hunt failed"));
       const { jobId } = await res.json();
 
-      // Poll until the search finishes. A dropped poll is retried rather than
-      // failing a search that is still running on the server.
-      let misses = 0;
-      for (;;) {
-        await sleep(JOB_POLL_MS, signal);
-        let job;
-        try {
-          const poll = await fetch(`${BACKEND_URL}/chain-hunt/jobs/${jobId}`, { signal });
-          if (poll.status === 404) {
-            // The server no longer knows this search (restarted, or expired): retrying won't help.
-            const gone = new Error(await readError(poll, "The search was lost"));
-            gone.final = true;
-            throw gone;
-          }
-          if (!poll.ok) throw new Error(await readError(poll, "Chain hunt failed"));
-          job = await poll.json();
-          misses = 0;
-        } catch (err) {
-          if (err.name === "AbortError" || err.final || ++misses >= 5) throw err;
-          continue;
-        }
-        if (job.status === "done") {
-          setChainResults(job.result);
-          setChainStatus("done");
-          return;
-        }
-        if (job.status === "error") throw new Error(job.error || "Chain hunt failed");
-      }
+      setChainResults(await waitForJob(jobId, signal));
+      setChainStatus("done");
     } catch (e) {
       if (e.name === "AbortError") return;
       setChainError(e.message || "Chain hunt failed");
@@ -346,9 +422,6 @@ export default function App() {
         <UrlInput
           gemUrl={gemUrl}
           setGemUrl={setGemUrl}
-          selectedLocation={selectedLocation}
-          setSelectedLocation={setSelectedLocation}
-          locations={locations}
           scrapeStatus={scrapeStatus}
           onScrape={handleScrape}
           scrapeError={scrapeError}
@@ -366,10 +439,15 @@ export default function App() {
           onContinue={() => goToStep(3)}
           mandatoryFilters={mandatoryFilters}
           setMandatoryFilters={setMandatoryFilters}
-          isFilterDropdownOpen={isFilterDropdownOpen}
-          setIsFilterDropdownOpen={setIsFilterDropdownOpen}
-          hoveredFilterKey={hoveredFilterKey}
-          setHoveredFilterKey={setHoveredFilterKey}
+          productUrl={productUrl}
+          setProductUrl={setProductUrl}
+          product={product}
+          setProduct={setProduct}
+          productStatus={productStatus}
+          productError={productError}
+          onReadProduct={handleReadProduct}
+          ownSpecs={ownSpecs}
+          setOwnSpecs={setOwnSpecs}
         />
       )}
 
@@ -410,6 +488,9 @@ export default function App() {
               setChainPathIdx={setChainPathIdx}
               scrapedData={scrapedData}
               onFetchCompetitorSpecs={handleFetchCompetitorSpecs}
+              onRecheck={handleRecheck}
+              recheckingIdx={recheckingIdx}
+              recheckError={recheckError}
             />
           )}
 

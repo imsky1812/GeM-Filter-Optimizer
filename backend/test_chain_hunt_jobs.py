@@ -56,6 +56,26 @@ check("non-GeM URL -> 400", bad.status_code == 400, bad.text)
 bad = client.post("/api/chain-hunt/jobs", json={**REQ, "golden_filters": []})
 check("no golden filters -> 422", bad.status_code == 422, bad.text)
 
+print("\nThe seller's product reaches the search, and bad ones are explained")
+seen = {}
+niche_search.find_l1_niches = lambda **kw: (seen.update(kw), {"status": "WIN"})[1]
+MINE = "https://mkp.gem.gov.in/a/b/p-1-2-cat.html"
+poll(client, client.post("/api/chain-hunt/jobs", json={**REQ, "product_url": MINE}).json()["jobId"])
+check("product link is passed on", seen.get("product_url") == MINE, seen)
+check("a non-GeM product link -> 400",
+      client.post("/api/chain-hunt/jobs", json={**REQ, "product_url": "http://169.254.169.254/x"}).status_code == 400)
+bad = client.post("/api/my-product", json={"product_url": "https://mkp.gem.gov.in/x/search", "golden_filters": []})
+check("a category link given as the product -> 422 with the reason",
+      bad.status_code == 422 and "product link" in bad.json()["detail"], bad.text)
+
+print("\nOne niche can be re-checked")
+niche_search.recheck_niche = lambda *a: {"status": "WIN", "args": list(a)}
+job = client.post("/api/chain-hunt/recheck", json={"category_url": REQ["category_url"], "target_price": 500,
+                                                   "filters": {"k": "a"}, "product_url": MINE})
+res = poll(client, job.json()["jobId"])
+check("re-check runs as a job", job.status_code == 202 and res["result"]["args"] ==
+      [REQ["category_url"], 500, {"k": "a"}, MINE], res)
+
 print("\nA search that fails reports the failure")
 
 

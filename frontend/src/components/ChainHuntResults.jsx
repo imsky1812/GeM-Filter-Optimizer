@@ -17,6 +17,13 @@ const money = (n) => (n == null ? "—" : `₹${n.toLocaleString()}`);
 /** GeM filter names trail a long parenthetical spec range; the title keeps it. */
 const shortName = (s) => (s || "").replace(/\s*\([^)]*\)\s*$/, "");
 
+const VERDICT = {
+  WIN: "Confirmed",
+  LIKELY: "Likely",
+  UNVERIFIED: "Not verified",
+  PARTIAL: "Undercut",
+};
+
 const filterLine = (activeFilters, filters) =>
   Object.entries(activeFilters || {})
     .map(([key, val]) => {
@@ -103,6 +110,9 @@ export default function ChainHuntResults({
   setChainPathIdx,
   scrapedData,
   onFetchCompetitorSpecs,
+  onRecheck,
+  recheckingIdx,
+  recheckError,
 }) {
   const [showAllPaths, setShowAllPaths] = useState(false);
   if (chainStatus === "idle") return null;
@@ -116,8 +126,7 @@ export default function ChainHuntResults({
             <Lightning size={16} weight="fill" className="inline-icon" /> Hunting your L1 path
           </div>
           <div className="chain-loading-sub">
-            Eliminating blockers one by one, re-checking the market against GeM after
-            every filter change.
+            Searching only niches your product belongs in. This can take a few minutes.
           </div>
           <div className="chain-loading-bar"><div className="chain-loading-fill" /></div>
           <ol className="run-phases">
@@ -174,17 +183,27 @@ export default function ChainHuntResults({
   // Only worth flagging when the known values clearly miss part of the category.
   const gaps = (chainResults.filterCoverage || []).filter((c) => c.share < 0.9);
   const hasPaths = paths.length > 0;
-  const isWin = chainResults.status === "WIN";
   const path = hasPaths ? paths[chainPathIdx] || paths[0] : null;
+  // A re-check can change one niche's verdict, so the headline follows the
+  // niche on screen rather than the search as a whole.
+  const verdict = path?.status || chainResults.status;
+  const isWin = verdict === "WIN";
+  const isLikely = verdict === "LIKELY";
+  const alone = chainResults.aloneIn || [];
+  const product = chainResults.product;
   const steps = path?.iterations || [];
   const gap = path?.nicheMinPrice != null ? path.nicheMinPrice - priceNum : null;
 
   const HeadIcon = isWin ? CheckCircle : hasPaths ? Warning : XCircle;
-  const tone = isWin ? "win" : hasPaths ? "partial" : "none";
+  const tone = isWin ? "win" : hasPaths || unconfirmed.length ? "partial" : "none";
   const headline = isWin
-    ? "Your price is the cheapest in this niche."
+    ? "Confirmed: your price is the cheapest in this niche."
+    : isLikely
+    ? "Likely win: the cheapest listings here cost more than yours, but not every listing was checked."
+    : verdict === "UNVERIFIED"
+    ? "Not verified: too few product pages could be read to call this a win."
     : hasPaths
-    ? `Best floor these filters reach is ${money(chainResults.bestAchievablePrice)} — someone still undercuts your ${money(priceNum)}.`
+    ? `Not a win: a listing here sells at ${money(path.nicheMinPrice)}, against your ${money(priceNum)}.`
     : `No filter combination makes you L1 at ${money(priceNum)}.`;
 
   return (
@@ -194,6 +213,21 @@ export default function ChainHuntResults({
         <HeadIcon size={20} weight="fill" className="res-head-icon" />
         <h2 className="res-headline">{headline}</h2>
       </header>
+
+      {product ? (
+        <p className="res-provenance">
+          Searched for your product: {product.specs.map((s) => `${shortName(s.filterName)}: ${s.value}`).join(" · ")}
+        </p>
+      ) : (
+        <p className="res-provenance">
+          Your product wasn't given, so check that it has these specs before using a niche.
+        </p>
+      )}
+      {chainResults.blocked && (
+        <p className="res-provenance">
+          <strong>GeM started refusing requests</strong>, so this search stopped early. Wait a few minutes and run it again.
+        </p>
+      )}
 
       {path && (
         <dl className="res-summary" data-scope="live">
@@ -225,12 +259,26 @@ export default function ChainHuntResults({
       {path?.priceCheck && (
         <p className="res-provenance">
           {path.priceCheck.checked >= path.priceCheck.listings
-            ? `Every listing in this niche was priced from its own product page`
+            ? `Every rival listing in this niche was priced from its own product page`
             : `Priced from the product pages of ${path.priceCheck.checked} of the ${path.priceCheck.listings.toLocaleString()} listings in this niche, cheapest first`}
           {path.priceCheck.corrected > 0 && (
             <> · <strong>{path.priceCheck.corrected}</strong> had a stale price in GeM's search and were corrected</>
           )}
         </p>
+      )}
+
+      {path && (
+        <div className="res-recheck">
+          <button
+            type="button" className="btn" disabled={recheckingIdx != null}
+            onClick={() => onRecheck(chainPathIdx)}
+          >
+            {recheckingIdx === chainPathIdx ? <><span className="spin" /> Reading fresh prices...</> : "Re-check now"}
+          </button>
+          <span className="res-foot-meta">
+            {recheckError || `Prices as of ${new Date((path.checkedAt || chainResults.checkedAt) * 1000).toLocaleTimeString()}. Re-check before you act on them.`}
+          </span>
+        </div>
       )}
 
       {/* ── Which path ─────────────────────────────────────────── */}
@@ -278,6 +326,7 @@ export default function ChainHuntResults({
                     <span className="res-path-filters">
                       {filterLine(p.activeFilters, scrapedData?.filters)}
                     </span>
+                    <span className="res-path-verdict" data-verdict={p.status}>{VERDICT[p.status]}</span>
                     <span className="res-path-floor">{money(p.nicheMinPrice)}</span>
                   </button>
                 </li>
@@ -325,7 +374,7 @@ export default function ChainHuntResults({
       )}
 
       {/* ── When nothing clears the price ──────────────────────── */}
-      {!isWin && chainResults.bestAchievablePrice && (
+      {verdict === "PARTIAL" && chainResults.status === "PARTIAL" && chainResults.bestAchievablePrice && (
         <p className="res-advice">
           <Lightbulb size={15} weight="fill" />
           List below <strong>{money(chainResults.bestAchievablePrice)}</strong> to take L1 — that's the
@@ -333,16 +382,23 @@ export default function ChainHuntResults({
         </p>
       )}
 
+      {alone.length > 0 && (
+        <p className="res-note">
+          Your listing is the only one in: {alone.map((a) => filterLine(a, scrapedData?.filters)).join("; ")}.
+          There is nobody to beat there, but buyers often need several sellers to compare.
+        </p>
+      )}
+
       {/* ── Leads GeM wouldn't confirm ─────────────────────────── */}
       {unconfirmed.length > 0 && (
         <section className="res-section">
           <h3 className="res-section-title">
-            {unconfirmed.length} lead{unconfirmed.length !== 1 ? "s" : ""} GeM didn't confirm
-            <span className="res-section-note">Worth checking by hand</span>
+            {unconfirmed.length} niche{unconfirmed.length !== 1 ? "s" : ""} not verified
+            <span className="res-section-note">Not wins</span>
           </h3>
           <p className="res-note">
-            GeM's search returned nothing for these combinations, most likely because its index
-            doesn't accept the literal filter text — not because the niche is empty.
+            GeM's search prices put you first here, but too few product pages could be read to
+            trust that. Run the search again later, or check them by hand.
           </p>
           <ul className="res-lead-list">
             {unconfirmed.map((lead, i) => (
@@ -351,8 +407,7 @@ export default function ChainHuntResults({
                   {filterLine(lead.activeFilters, scrapedData?.filters)}
                 </span>
                 <span className="res-lead-meta">
-                  {lead.totalProducts} local match{lead.totalProducts !== 1 ? "es" : ""}
-                  {lead.nicheMinPrice != null && ` · floor ~${money(lead.nicheMinPrice)}`}
+                  {lead.totalProducts?.toLocaleString()} listings · {lead.priceCheck?.checked ?? 0} read
                 </span>
               </li>
             ))}

@@ -1,11 +1,8 @@
-import { CaretDown, CheckCircle, MapPin, ArrowRight } from "@phosphor-icons/react";
+import { CheckCircle, ArrowRight } from "@phosphor-icons/react";
 
 export default function UrlInput({
   gemUrl,
   setGemUrl,
-  selectedLocation,
-  setSelectedLocation,
-  locations,
   scrapeStatus,
   onScrape,
   scrapeError,
@@ -30,19 +27,6 @@ export default function UrlInput({
           onKeyDown={(e) => e.key === "Enter" && onScrape()}
           id="gem-url-input"
         />
-        <div className="location-select-wrap">
-          <select
-            value={selectedLocation}
-            onChange={(e) => setSelectedLocation(e.target.value)}
-            className="location-select"
-            title="Filter by Seller Delivery Location"
-          >
-            {locations.map((loc, i) => (
-              <option key={i} value={loc}>{loc}</option>
-            ))}
-          </select>
-          <span className="select-arrow"><CaretDown size={12} weight="bold" /></span>
-        </div>
         <button
           className="btn btn-primary"
           onClick={onScrape}
@@ -75,9 +59,6 @@ export default function UrlInput({
           <CheckCircle size={14} weight="fill" className="inline-icon" />{" "}
           <strong>{scrapedData.filters.filter((f) => f.isGolden).length} golden filters</strong> found across{" "}
           <strong>{scrapedData.totalResults.toLocaleString()} products</strong>
-          {scrapedData.location && scrapedData.location !== "All India" && (
-            <span className="loc-badge"><MapPin size={11} weight="fill" /> {scrapedData.location}</span>
-          )}
         </div>
       )}
     </div>

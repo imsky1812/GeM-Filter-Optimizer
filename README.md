@@ -29,19 +29,26 @@ This tool scans a GeM category for its golden filters, then asks GeM itself how 
 
 The engine is `backend/niche_search.py`:
 
-1. **Learn filter values.** It adds values found on up to 24 product pages, spread across the category, to those from the scan.
-2. **Measure every value.** Each golden-filter value is queried once. GeM returns the exact number of matching listings and the cheapest of them.
+1. **Start from your product.** It reads your GeM listing (or takes the specs you pick) and only searches filter values your product has. Your own listing is never counted as a rival.
+2. **Measure every value.** Each one is queried once. GeM returns the exact number of matching listings and the cheapest of them.
 3. **Combine filters.** It tries the most promising combinations first, up to 4 filters deep and up to 220 combination queries. It skips a combination when a listing at or below your price is known to match it too.
-4. **Check real prices.** In up to 4 rounds, it opens the product pages of the cheapest listings in each candidate niche (up to 24 per niche). The true prices and specs it finds guide the next round.
-5. **Report the widest wins.** A niche is dropped if a broader one already wins. Up to 25 are shown, largest first. If nothing wins, the 5 closest niches are shown instead.
+4. **Check real prices.** In up to 4 rounds, it opens the product pages of the cheapest listings in each candidate niche. The true prices and specs it finds guide the next round.
+5. **Read whole niches.** Niches of up to 100 listings are read in full, up to about 300 extra pages per search. That is what confirms a win.
+6. **Report.** Confirmed wins come first, then likely ones, widest niche first, up to 25.
 
 | Status | Meaning |
 |---|---|
-| `WIN` | The cheapest listings in the niche (up to 24) all cost more than your price. Product-page prices are used wherever the page could be read |
-| `PARTIAL` | No winning combination was found; the closest niches are shown |
-| `UNREACHABLE` | GeM didn't return a readable listing for the category, so there is no verdict |
+| `WIN` | Confirmed: every rival in the niche was priced from its own product page, and all cost more than you |
+| `LIKELY` | The 24 cheapest were opened, at least 80% could be priced, and none undercut you. The rest weren't checked |
+| `UNVERIFIED` | Search prices put you first, but too few pages could be read. Listed separately, never as a win |
+| `PARTIAL` | Someone is at or below your price; the closest niches are shown |
+| `UNREACHABLE` | GeM didn't answer or kept refusing requests, so there is no verdict |
 
-A first search of a large category takes about 6–7 minutes. Repeating it at another price while the caches are fresh took 24 seconds in one test.
+**Re-check now** reads one niche again without using any cached prices. Use it right before acting on a result.
+
+If GeM starts refusing requests, the search pauses once, then stops and says so.
+
+Measured in December 2026: 75 seconds for a printer (263 listings) and about 2 minutes for a chair (46,735 listings). Products with more winning niches take longer, because more pages are read.
 
 ---
 
@@ -70,7 +77,7 @@ GeM-Filter-Optimizer/
     ├── src/
     │   ├── App.jsx             # Landing page, then wizard (Category → Price → Analysis → Results)
     │   ├── components/         # Landing, UrlInput, PriceInput, ToolChoice, ChainHuntResults,
-    │   │                       # SurgicalStrike, CompetitorSpecsModal, Header, StepIndicator
+    │   │                       # SpecPicker, SurgicalStrike, CompetitorSpecsModal, Header, StepIndicator
     │   ├── usePointerSpotlight.js  # Cursor glow effect
     │   └── index.css           # Design tokens, dark/light theme, motion, layout
     └── vite.config.js
@@ -150,10 +157,12 @@ All routes live under `/api`. Interactive docs are at `/api/docs`.
 |---|---|---|
 | GET | `/` | Service name and version |
 | GET | `/health` | Service status and whether the browser is alive |
-| GET | `/locations` | States/UTs for the location dropdown |
+| GET | `/locations` | States/UTs (not used by the UI) |
 | POST | `/scrape` | Scan a category: products + golden filters |
 | POST | `/chain-hunt/jobs` | Start a chain hunt in the background; returns a `jobId` (used by the UI) |
 | GET | `/chain-hunt/jobs/{job_id}` | Job status (`queued`, `running`, `done`, `error`) and the result |
+| POST | `/chain-hunt/recheck` | Re-read one niche with fresh prices; polled like a search |
+| POST | `/my-product` | The seller's own listing: its price and golden-filter values |
 | POST | `/chain-hunt` | The same search as one request, held open until it finishes |
 | POST | `/surgical-strike` | Counter-filters against one competitor listing |
 | POST | `/product-specs` | Live specs for a single product |
@@ -178,10 +187,11 @@ The server logs its fetches, failed checks and WAF-blocked responses, so a "no p
 
 ## ⚠️ Known limitations
 
-- **The location dropdown doesn't narrow results.** The tool sends the state name to GeM, but GeM ignored it when tested: every state returned the same listing count, as did a made-up one. GeM fills in its own location filter only for logged-in users. See [`docs/runbook.html`](docs/runbook.html).
+- **No location filter.** GeM ignored the location value the tool used to send: every state returned the same listing count. GeM fills in its own location filter only for logged-in users, so the dropdown was removed. See [`docs/runbook.html`](docs/runbook.html).
 - **A search isn't always exhaustive.** Large categories can use up the 220 combination queries, and filter values the tool never saw can't be tried. The results page lists these gaps under "Limits of this search".
 - **GeM rejects some filter values.** Some values shown on product pages return zero results when searched. They are reported as unrecognised and not used.
-- **Prices are checked, not guaranteed.** At most the 24 cheapest listings in a niche are checked. If a product page can't be read, the search price is used. Prices can also change after the search.
+- **A likely win isn't a sure one.** Listings beyond the ones opened may have dropped their price. Prices can also change after any search, so re-check before acting.
+- **Your other listings count as rivals.** Only the listing you paste is left out.
 - **Some short category links may not resolve.** If a scan returns 422, open the category on GeM and copy the full URL from the address bar.
 - **GeM may refuse cloud servers.** Hosting outside a home or office connection hasn't been proven yet.
 - **`/l1-surpass` has never completed a real end-to-end run** and no part of the UI calls it. Treat it as unverified.
@@ -190,6 +200,7 @@ The server logs its fetches, failed checks and WAF-blocked responses, so a "no p
 
 ## 🗓️ Recent Updates
 
+- **Reliable wins.** Searches start from your own product, wins are marked confirmed or likely, and any niche can be re-checked.
 - **New chain hunt engine.** GeM counts and prices each combination across the whole category, replacing the in-memory search of a sample.
 - **Prices checked on product pages.** GeM's search results lag behind price cuts, which made some reported wins wrong.
 - **Searches run as background jobs**, so a proxy timeout can't cut off a search that takes minutes.

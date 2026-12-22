@@ -69,13 +69,13 @@ class FakeGeM:
         return {u: {"price": by_url[u]["page"], "specs": dict(by_url[u]["specs"])} for u in urls}
 
 
-def run(catalog, target, golden, fresh=True):
+def run(catalog, target, golden, fresh=True, **kw):
     FakeGeM.CATALOG = catalog
     FakeGeM.queries = []
     FakeGeM.pages_read = []
     if fresh:
         niche_search.clear_caches()
-    return niche_search.find_l1_niches("https://mkp.gem.gov.in/x/search", target, golden)
+    return niche_search.find_l1_niches("https://mkp.gem.gov.in/x/search", target, golden, **kw)
 
 
 def golden(key, *values):
@@ -83,7 +83,9 @@ def golden(key, *values):
             "type": "MultiselectOr", "values": list(values)}
 
 
+REAL_CRAWLER = crawler.GeMCrawler
 crawler.GeMCrawler = FakeGeM
+niche_search.BLOCK_PAUSE = 0
 niche_search._discover_values = lambda *a, **k: ({}, {})
 
 # ── 1. A win that only exists as a combination ───────────────────────────────
@@ -203,6 +205,120 @@ check("reported floors are page prices, not a cached annotation leaking",
       all(p["nicheMinPrice"] == q["nicheMinPrice"]
           for p in second["winningPaths"] for q in first["winningPaths"]
           if p["activeFilters"] == q["activeFilters"]))
+
+# ── 10. Your own product decides what is searched ────────────────────────────
+print("\nOnly niches the seller's product belongs in, and never against itself")
+URL = "https://mkp.gem.gov.in/x/p-1-{}-cat.html"
+G2 = [golden("colour", "red", "blue"), golden("size", "L", "M")]
+cat = [
+    listing(1, 200, colour="red", size="M"),     # the seller's own listing
+    listing(2, 300, colour="red", size="M"),
+    listing(3, 150, colour="red", size="L"),
+    listing(4, 400, colour="blue", size="L"),    # a win, but not for this product
+    listing(5, 150, colour="blue", size="M"),
+]
+res = run(cat, 200, G2, product_url=URL.format(1))
+wins = [p for p in res["winningPaths"] if p["status"] == "WIN"]
+check("the product's own niche is a confirmed win",
+      [p["activeFilters"] for p in wins] == [{"colour": "red", "size": "M"}], wins)
+check("next listing is the rival, not itself", wins and wins[0]["nicheMinPrice"] == 300)
+check("a value the product lacks is never queried",
+      not any(q.get("colour") == "blue" or q.get("size") == "L" for q in FakeGeM.queries), FakeGeM.queries)
+check("the product's specs are reported back",
+      {s["filterKey"]: s["value"] for s in res["product"]["specs"]} == {"colour": "red", "size": "M"}, res["product"])
+
+res = run(cat, 200, G2, own_specs=[{"filterKey": "colour", "value": "blue"}, {"filterKey": "size", "value": "L"}])
+check("an unlisted product works from hand-picked specs",
+      any(p["status"] == "WIN" and p["activeFilters"] == {"colour": "blue", "size": "L"} for p in res["winningPaths"]),
+      res["winningPaths"])
+
+
+def refused(**kw):
+    try:
+        run(cat, 200, G2, **kw)
+    except niche_search.SearchInputError:
+        return True
+    return False
+
+
+real_pages = FakeGeM.live_pages
+FakeGeM.live_pages = lambda self, urls: {u: {"price": None, "specs": {}} for u in urls}
+check("an unreadable product stops the search", refused(product_url=URL.format(1)))
+FakeGeM.live_pages = real_pages
+check("a required spec the product lacks stops the search",
+      refused(product_url=URL.format(1), mandatory_filters=[{"filterKey": "colour", "value": "blue"}]))
+
+check("'Not Applicable' isn't a spec to filter by",
+      niche_search._match_specs({"colour": "Not Applicable", "size": "M"}, G2) == {"size": ["M"]})
+kept = REAL_CRAWLER._rebuild_filter_values(None, [], [
+    {"filterName": "size", "isGolden": True, "values": []}, {"filterName": "trays", "isGolden": False, "values": []}])
+check("a golden filter the scan saw no values for is kept", [f["filterName"] for f in kept] == ["size"], kept)
+
+# ── 11. Alone in a niche ─────────────────────────────────────────────────────
+cat = [listing(1, 200, colour="red"), listing(2, 100, colour="blue")]
+res = run(cat, 200, [golden("colour", "red", "blue")], product_url=URL.format(1))
+check("a niche holding only the seller is reported as such, not as a win",
+      res["status"] != "WIN" and res["aloneIn"] == [{"colour": "red"}], (res["status"], res["aloneIn"]))
+
+# ── 12. No prices read, no win ───────────────────────────────────────────────
+print("\nA win needs prices that were actually read")
+FakeGeM.live_pages = lambda self, urls: {u: {"price": None, "specs": {}} for u in urls}
+cat = [listing(1, 100, colour="blue"), listing(2, 500, page_price=150, colour="red"), listing(3, 600, colour="red")]
+res = run(cat, 200, [golden("colour", "red", "blue")])
+FakeGeM.live_pages = real_pages
+check("unreadable pages give no win", res["status"] == "UNVERIFIED"
+      and not any(p["status"] in ("WIN", "LIKELY") for p in res["winningPaths"]), res["status"])
+check("the niche is listed as not verified",
+      any(p["activeFilters"] == {"colour": "red"} for p in res["unconfirmedPaths"]), res["unconfirmedPaths"])
+
+# ── 13. The whole niche is read when it is small enough ──────────────────────
+cat = [listing(1, 100, colour="blue")] + [listing(i, 300 + i, colour="red") for i in range(2, 32)]
+hidden = listing(99, 900, page_price=150, colour="red")
+res = run(cat + [hidden], 200, [golden("colour", "red", "blue")])
+check("a stale rival past the 24 cheapest takes the win away",
+      not any(p["status"] in ("WIN", "LIKELY") for p in res["winningPaths"]), res["winningPaths"][:1])
+res = run(cat, 200, [golden("colour", "red", "blue")])
+check("a fully read niche is confirmed", res["status"] == "WIN"
+      and res["winningPaths"][0]["priceCheck"]["checked"] == 30, res["winningPaths"][:1])
+
+# ── 14. Too big to read in full: likely, and refined to a confirmed one ──────
+cat = [listing(1, 100, colour="blue", size="M")] + [
+    listing(i, 300 + i, colour="red", size="M" if i % 4 == 0 else "L") for i in range(2, 162)]
+res = run(cat, 200, [golden("colour", "red", "blue")])
+check("a niche too big to read is only likely", res["status"] == "LIKELY", res["status"])
+res = run(cat, 200, G2)
+check("a narrower confirmed win is listed ahead of the likely one",
+      [p["status"] for p in res["winningPaths"]][:2] == ["WIN", "LIKELY"]
+      and res["winningPaths"][0]["activeFilters"] == {"colour": "red", "size": "M"},
+      [(p["status"], p["activeFilters"]) for p in res["winningPaths"]])
+
+# ── 15. GeM refusing requests stops the search ───────────────────────────────
+print("\nWhen GeM refuses requests the search stops and says so")
+real_query = FakeGeM.crawl_filtered_prices
+
+
+def blocked_query(self, url, filters, *a, **k):
+    if not filters:
+        return real_query(self, url, filters, *a, **k)
+    FakeGeM.queries.append(filters)
+    return {"error": True, "min_price": None, "total": 0, "product_count": 0, "seller_count": 0}
+
+
+FakeGeM.crawl_filtered_prices = blocked_query
+res = run(cat, 200, [golden("colour", *[f"c{i}" for i in range(60)])])
+FakeGeM.crawl_filtered_prices = real_query
+check("it stops early", res["blocked"] and len(FakeGeM.queries) < 30, (res["blocked"], len(FakeGeM.queries)))
+check("and is not a verdict on the price", res["status"] == "UNREACHABLE", res["status"])
+
+# ── 16. Re-checking one niche reads fresh prices ─────────────────────────────
+print("\nRe-check ignores what was cached")
+cat = [listing(1, 100, colour="blue"), listing(2, 300, colour="red"), listing(3, 350, colour="red")]
+run(cat, 200, [golden("colour", "red", "blue")])
+cat[1]["page"] = 150
+again = niche_search.recheck_niche("https://mkp.gem.gov.in/x/search", 200, {"colour": "red"})
+check("a price cut since the search is caught", again["status"] == "PARTIAL" and again["nicheMinPrice"] == 150, again)
+again = niche_search.recheck_niche("https://mkp.gem.gov.in/x/search", 200, {"colour": "red"}, product_url=URL.format(2))
+check("the seller's own listing isn't a rival here either", again["status"] == "WIN", again)
 
 print(f"\n{'=' * 60}\n{passed} passed, {failed} failed\n{'=' * 60}")
 sys.exit(1 if failed else 0)

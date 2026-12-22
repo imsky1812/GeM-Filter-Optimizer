@@ -125,6 +125,18 @@ class ChainHuntRequest(BaseModel):
     location: Optional[str] = ""
     mandatory_filters: Optional[list] = []
     excluded_filter_keys: Optional[list] = []
+    product_url: Optional[str] = ""     # the seller's own listing
+    own_specs: Optional[list] = []      # or its specs, if it isn't listed yet
+
+class MyProductRequest(BaseModel):
+    product_url: str
+    golden_filters: list
+
+class RecheckRequest(BaseModel):
+    category_url: str
+    target_price: int
+    filters: dict
+    product_url: Optional[str] = ""
 
 class SurgicalStrikeRequest(BaseModel):
     product_url: str
@@ -260,17 +272,37 @@ def _run_chain_hunt(req: "ChainHuntRequest") -> dict:
         )
 
     # GeM filters the whole category for us; see niche_search.py.
-    from niche_search import find_l1_niches
+    from niche_search import SearchInputError, find_l1_niches
     excluded = set(req.excluded_filter_keys or [])
     excluded.add("mse_applicable")
-    return find_l1_niches(
-        category_url=category_url,
-        target_price=req.target_price,
-        golden_filters=golden,
-        location=req.location or "",
-        excluded_filter_keys=list(excluded),
-        mandatory_filters=req.mandatory_filters or [],
-    )
+    product_url = _require_gem_url(req.product_url, "product_url") if req.product_url else ""
+    try:
+        return find_l1_niches(
+            category_url=category_url,
+            target_price=req.target_price,
+            golden_filters=golden,
+            location=req.location or "",
+            excluded_filter_keys=list(excluded),
+            mandatory_filters=req.mandatory_filters or [],
+            product_url=product_url,
+            own_specs=req.own_specs or [],
+        )
+    except SearchInputError as e:
+        raise HTTPException(status_code=422, detail=str(e))
+
+
+@api_router.post("/my-product")
+def my_product(req: MyProductRequest):
+    """Read the seller's own listing: its price and which golden-filter values it has."""
+    product_url = _require_gem_url(req.product_url, "product_url")
+    from niche_search import SearchInputError, read_product
+    try:
+        return read_product(product_url, req.golden_filters)
+    except SearchInputError as e:
+        raise HTTPException(status_code=422, detail=str(e))
+    except Exception as e:
+        logger.error(f"Could not read product {product_url}: {e}")
+        raise HTTPException(status_code=502, detail="Couldn't reach GeM to read your product. Try again.")
 
 
 @api_router.post("/chain-hunt")
@@ -311,11 +343,11 @@ def _prune_jobs():
             del _jobs[job_id]
 
 
-def _job_worker(job_id: str, req: "ChainHuntRequest"):
+def _job_worker(job_id: str, work):
     with _jobs_lock:
         _jobs[job_id]["status"] = "running"
     try:
-        result = _run_chain_hunt(req)
+        result = work()
         update = {"status": "done", "result": result}
     except HTTPException as e:
         update = {"status": "error", "error": e.detail, "code": e.status_code}
@@ -334,12 +366,31 @@ def start_chain_hunt(req: ChainHuntRequest):
     _require_gem_url(req.category_url, "category_url")
     if not req.golden_filters:
         raise HTTPException(status_code=422, detail="No golden filters provided. Run category scrape first.")
+    if req.product_url:
+        _require_gem_url(req.product_url, "product_url")
+    return _start_job(lambda: _run_chain_hunt(req))
 
+
+@api_router.post("/chain-hunt/recheck", status_code=202)
+def recheck(req: RecheckRequest):
+    """Re-read one niche from GeM right now, skipping every cache. Poll it like a search."""
+    if req.target_price <= 0:
+        raise HTTPException(status_code=400, detail="target_price must be > 0.")
+    category_url = _require_gem_url(req.category_url, "category_url")
+    product_url = _require_gem_url(req.product_url, "product_url") if req.product_url else ""
+
+    def work():
+        from niche_search import recheck_niche
+        return recheck_niche(category_url, req.target_price, req.filters, product_url)
+    return _start_job(work)
+
+
+def _start_job(work) -> dict:
     _prune_jobs()
     job_id = uuid.uuid4().hex
     with _jobs_lock:
         _jobs[job_id] = {"status": "queued", "created": time.time()}
-    _job_pool.submit(_job_worker, job_id, req)
+    _job_pool.submit(_job_worker, job_id, work)
     return {"jobId": job_id, "status": "queued"}
 
 

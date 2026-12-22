@@ -82,7 +82,7 @@ const FAQ = [
   },
   {
     q: "Which category URLs work?",
-    a: "Any canonical GeM category URL ending in /search. Short links from GeM's own homepage are aliases that serve their single-page app; those are followed automatically to the real category when GeM resolves them. Product-detail URLs can't be used — copy the category instead.",
+    a: "Any canonical GeM category URL ending in /search. Short links from GeM's own homepage are aliases that serve their single-page app; those are followed automatically to the real category when GeM resolves them. Your own product's link comes in the next step.",
   },
   {
     q: "How long does a run take?",
@@ -451,8 +451,8 @@ export default function Landing({ onLaunch }) {
               <div className="lp-step">
                 <div className="lp-step-n">01</div>
                 <Scan size={24} color="#F5F5F7" sw={1.7} className="lp-step-ic" />
-                <h4>Scan the category</h4>
-                <p>Paste a canonical GeM category URL. The tool indexes its products and golden filters.</p>
+                <h4>Add category and product</h4>
+                <p>Paste the GeM category, then your own product's link. Only niches your product fits are searched.</p>
               </div>
               <div className="lp-step">
                 <div className="lp-step-n">02</div>
@@ -549,7 +549,7 @@ export default function Landing({ onLaunch }) {
                 <TickCircle size={22} sw={1.9} />
                 <div>
                   <h4>Prices from product pages</h4>
-                  <p>Up to 24 of the cheapest listings in each winning niche are opened, and stale search prices are corrected.</p>
+                  <p>A win is "confirmed" only when every rival in the niche was priced from its own page. Otherwise it's marked "likely".</p>
                 </div>
               </div>
               <div className="lp-trust-item">

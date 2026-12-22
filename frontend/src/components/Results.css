@@ -190,3 +190,15 @@
   .res-step-effect { gap: 16px; flex-wrap: wrap; }
   .res-step-name { max-width: 100%; white-space: normal; }
 }
+
+/* Verdicts and re-check */
+.res-path-verdict { font-size: 0.72rem; font-weight: 600; white-space: nowrap; color: var(--ink-muted, inherit); }
+.res-path-verdict[data-verdict="WIN"] { color: var(--success); }
+.res-path-verdict[data-verdict="LIKELY"] { color: var(--amber); }
+.res-recheck { display: flex; flex-wrap: wrap; align-items: center; gap: 12px; margin: 12px 0; }
+
+/* The seller's own product (step 2) */
+.own-product { margin-top: 12px; }
+.own-product-head { display: flex; align-items: center; gap: 6px; margin-bottom: 8px; font-size: 0.85rem; }
+.own-product-toggle { margin-top: 12px; }
+.own-price-title { margin: 24px 0 12px; }

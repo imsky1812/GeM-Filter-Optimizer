@@ -25,11 +25,16 @@ GeM applying the filter to every listing's specs. So:
    already wins -- a seller wants the widest niche they lead.
 4. Finalists are priced from product pages before any verdict, because GeM's
    search index lags behind price cuts (see chain_hunt._reprice_from_pages).
+
+Given the seller's product, only filter values that product has are searched,
+and its own listing is never counted as a rival. A niche is a WIN only when
+every rival in it was priced from its page; see _judge.
 """
 import copy
 import heapq
 import itertools
 import logging
+import math
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
@@ -42,7 +47,9 @@ from chain_hunt import (
 )
 from gem_utils import (
     build_product_url,
+    listing_id,
     make_name_resolver,
+    normalize_filter_value,
     query_values_for,
 )
 
@@ -61,6 +68,20 @@ ROUND_BUDGET_SHARE = (0.4, 0.6, 0.8, 1.0)
 VERIFY_PER_ROUND = 10
 PROBE_NEAR_MISSES = 4
 PROBE_BLOCKERS = 6
+# A niche this small is read in full, which is what a confirmed win takes.
+FULL_CHECK_LIMIT = 100
+CONFIRM_PAGE_BUDGET = 300   # product pages spent on reading niches in full
+CONFIRM_TARGET = 8          # enough confirmed wins; stop reading more
+# Of the cheapest listings opened, the share that must yield a price before
+# the niche may be called a likely win.
+LIKELY_READ_SHARE = 0.8
+# GeM refusing requests: this many failed queries in a row, or a batch of
+# pages that almost all fail, earns one pause; the next time, the search stops.
+BLOCK_QUERY_FAILURES = 8
+BLOCK_PAGE_BATCH = 10
+BLOCK_PAUSE = 20
+UNVERIFIED_SHOWN = 5
+_SMALLEST_PAGE = 10         # GeM serves 12 or 30 listings a page
 # Neither GeM's count for a niche nor a listing's product page depends on the
 # seller's target price, so both are kept briefly across runs: trying a
 # second price, or re-running a category, reuses nearly everything. Short
@@ -121,6 +142,142 @@ def read_pages(crawler, urls):
     return out, len(todo)
 
 
+class SearchInputError(ValueError):
+    """The seller's product or required specs make a trustworthy search impossible."""
+
+
+# Spec-table entries that say the spec doesn't apply; no buyer filters by them.
+_NO_VALUE = ("not applicable", "na", "n/a", "-")
+
+
+def _match_specs(specs: dict, golden_filters: list) -> dict:
+    """{filterKey: [values to query]} for the golden filters a spec table answers."""
+    golden = [f for f in golden_filters
+              if f.get("isGolden") and f.get("filterKey") and f["filterKey"] != "mse_applicable"]
+    resolve = make_name_resolver([f.get("filterName", f["filterKey"]) for f in golden])
+    by_name = {f.get("filterName", f["filterKey"]): f for f in golden}
+    out = {}
+    for name, value in specs.items():
+        f = by_name.get(resolve(name))
+        if f and value and value.strip().lower() not in _NO_VALUE and f["filterKey"] not in out:
+            out[f["filterKey"]] = query_values_for(value, f.get("type", ""))
+    return out
+
+
+def read_product(product_url: str, golden_filters: list) -> dict:
+    """
+    The seller's own listing: its price, and which golden-filter values it
+    has. Raises SearchInputError rather than guess -- a search on the wrong
+    specs recommends niches the product isn't in.
+    """
+    from crawler import GeMCrawler
+
+    if not listing_id(product_url):
+        raise SearchInputError("That isn't a GeM product link. Open your product on GeM and copy the "
+                               "address; it ends in -cat.html.")
+    url = product_url.split("#")[0].split("?")[0]
+    pages, _ = read_pages(GeMCrawler(), [url])
+    info = pages.get(url) or {}
+    if not info.get("specs"):
+        raise SearchInputError("Couldn't read your product's page on GeM. Try again in a minute, "
+                               "or pick its specs by hand.")
+    matched = _match_specs(info["specs"], golden_filters)
+    if not matched:
+        raise SearchInputError("None of this category's filters appear on that product's page. "
+                               "Check that the product belongs to this category.")
+    golden = [f for f in golden_filters if f.get("isGolden") and f.get("filterKey") != "mse_applicable"]
+    return {
+        "url": url,
+        "price": info.get("price"),
+        "specs": [{"filterKey": f["filterKey"], "filterName": f.get("filterName", f["filterKey"]), "value": v}
+                  for f in golden for v in matched.get(f["filterKey"], [])],
+        "missing": [f.get("filterName", f["filterKey"]) for f in golden if f["filterKey"] not in matched],
+    }
+
+
+def _without_own(res: dict, own_id) -> dict:
+    """
+    A query result with the seller's own listing taken out, and repeats
+    dropped (listings can shift between pages while they are being read).
+    "rivals" is how many listings other than the seller's GeM counts.
+    """
+    if res.get("error"):
+        return res
+    products, seen, own = [], set(), 0
+    for p in res.get("products") or []:
+        if own_id and listing_id(p.get("url")) == own_id:
+            own = 1
+            continue
+        if p.get("url") and p["url"] in seen:
+            continue
+        seen.add(p.get("url"))
+        products.append(p)
+    if own:
+        res["min_price"] = min((p["price"] for p in products), default=None)
+    res["products"] = products
+    res["rivals"] = res["total"] - own
+    return res
+
+
+def _judge(res: dict, page_price, target_price: int) -> str:
+    """
+    What may be claimed about a niche. page_price(url) is the price read from
+    a listing's own page, or None.
+
+    WIN         every rival was priced from its page, and all cost more
+    LIKELY      the cheapest listings were priced and cost more, but part of
+                the niche was not read
+    UNVERIFIED  search prices say so, too few pages could be read to tell
+    PARTIAL     someone is at or under the target
+    """
+    products = sorted(res.get("products") or [], key=lambda p: p.get("searchPrice", p["price"]))
+    if res.get("error") or res.get("ignored") or not products:
+        return "PARTIAL"
+    pages = [page_price(p.get("url")) for p in products]
+    if any((page if page is not None else p["price"]) <= target_price for p, page in zip(products, pages)):
+        return "PARTIAL"
+    if len(products) >= res["rivals"] and None not in pages:
+        return "WIN"
+    top = pages[:LIVE_PRICE_DEPTH]
+    # A niche with more to show than we fetched needs a full first look.
+    deep_enough = len(top) >= min(res["rivals"], LIVE_PRICE_DEPTH) or len(top) >= _SMALLEST_PAGE
+    read = sum(x is not None for x in top)
+    return "LIKELY" if deep_enough and read >= LIKELY_READ_SHARE * len(top) else "UNVERIFIED"
+
+
+def recheck_niche(category_url: str, target_price: int, filters: dict, product_url: str = "") -> dict:
+    """One niche again, straight from GeM: nothing cached is used."""
+    from crawler import GeMCrawler
+
+    crawler = GeMCrawler()
+    own_id = listing_id(product_url)
+    pages = math.ceil(FULL_CHECK_LIMIT / _SMALLEST_PAGE)
+    res = crawler.crawl_filtered_prices(category_url, dict(filters), "", max_pages=pages)
+    if res.get("error") or res.get("ignored"):
+        return {"status": "UNREACHABLE", "checkedAt": time.time()}
+    res = _without_own(res, own_id)
+    listings = sorted(res["products"], key=lambda p: p["price"])
+    if res["rivals"] > FULL_CHECK_LIMIT:
+        listings = listings[:LIVE_PRICE_DEPTH]
+    read = crawler.live_pages([p["url"] for p in listings if p.get("url")])
+    for u, info in read.items():
+        if info.get("price") is not None:
+            _cache_put(_page_cache, u, info)
+    prices = {u: info.get("price") for u, info in read.items()}
+    status = _judge(res, prices.get, target_price)
+    _reprice_from_pages(res, prices)
+    res["priceCheck"]["listings"] = res["rivals"]
+    return {
+        "status": status,
+        "nicheMinPrice": min((p["price"] for p in res["products"]), default=None),
+        "totalProducts": res["total"],
+        "sellerCount": res.get("seller_count", 0),
+        "priceCheck": res["priceCheck"],
+        "competitorInsights": extract_competitor_insights(res["products"], target_price),
+        "checkedAt": time.time(),
+    }
+
+
 # Product pages read to learn filter values the category scan didn't see.
 DISCOVERY_PAGES = 24
 
@@ -175,7 +332,13 @@ def _discover_values(crawler, category_url: str, location: str, filter_meta: dic
 
 def find_l1_niches(category_url: str, target_price: int, golden_filters: list,
                    location: str = "", excluded_filter_keys: list = None,
-                   mandatory_filters: list = None) -> dict:
+                   mandatory_filters: list = None, product_url: str = "",
+                   own_specs: list = None) -> dict:
+    """
+    `product_url` is the seller's own listing; `own_specs` ([{filterKey,
+    value}]) describes a product that isn't listed yet. With either, only
+    niches the product belongs in are searched.
+    """
     from crawler import GeMCrawler
 
     t_start = time.time()
@@ -186,7 +349,42 @@ def find_l1_niches(category_url: str, target_price: int, golden_filters: list,
     start_filters = {mf["filterKey"]: mf["value"] for mf in (mandatory_filters or [])
                      if mf.get("filterKey") and mf.get("value")}
 
+    product, own_id, own_values = None, None, None
+    if product_url:
+        product = read_product(product_url, golden_filters)
+        own_id = listing_id(product["url"])
+        calls[0] += 1
+    elif own_specs:
+        names = {f.get("filterKey"): f.get("filterName") for f in golden_filters}
+        product = {"url": "", "price": None, "missing": [],
+                   "specs": [{"filterKey": o["filterKey"], "value": o["value"],
+                              "filterName": names.get(o["filterKey"]) or o["filterKey"]}
+                             for o in own_specs if o.get("filterKey") and o.get("value")]}
+    if product:
+        types = {f.get("filterKey"): f.get("type", "") for f in golden_filters}
+        own_values = {}
+        for spec in product["specs"]:
+            own_values.setdefault(spec["filterKey"], []).extend(
+                query_values_for(spec["value"], types.get(spec["filterKey"], "")))
+        for key, value in start_filters.items():
+            has = {normalize_filter_value(v).lower() for v in own_values.get(key, [])}
+            if has and normalize_filter_value(value).lower() not in has:
+                raise SearchInputError(f"You asked for \"{value}\", but your product has "
+                                       f"\"{', '.join(own_values[key])}\". It can't appear in that niche.")
+
     cache_hits = [0]
+    health = {"failures": 0, "paused": False, "blocked": False}
+
+    def trouble():
+        """GeM is refusing us: back off once, then stop asking."""
+        health["failures"] = 0
+        if health["paused"]:
+            health["blocked"] = True
+            logger.warning("[Niche] GeM is still refusing requests; stopping the search")
+        else:
+            health["paused"] = True
+            logger.warning(f"[Niche] GeM is refusing requests; pausing {BLOCK_PAUSE}s")
+            time.sleep(BLOCK_PAUSE)
 
     def query(filters: dict, pages: int = 1) -> dict:
         full = {**start_filters, **filters}
@@ -196,13 +394,20 @@ def find_l1_niches(category_url: str, target_price: int, golden_filters: list,
         # A two-page answer also serves a one-page question, not the reverse.
         if hit is not None and (pages == 1 or hit.get("_pages", 1) >= pages):
             cache_hits[0] += 1
-            return hit
+            return _without_own(hit, own_id)
+        if health["blocked"]:
+            return {"error": True, "min_price": None, "total": 0}
         calls[0] += 1
         res = crawler.crawl_filtered_prices(category_url, full, location, max_pages=pages)
         if not res.get("error"):
             res["_pages"] = pages
             _cache_put(_niche_cache, key, res)
-        return res
+            health["failures"] = 0
+        else:
+            health["failures"] += 1
+            if health["failures"] >= BLOCK_QUERY_FAILURES:
+                trouble()
+        return _without_own(res, own_id)
 
     # ── The category itself ──────────────────────────────────────────────
     base = query({})
@@ -228,13 +433,15 @@ def find_l1_niches(category_url: str, target_price: int, golden_filters: list,
         key = f.get("filterKey")
         if not f.get("isGolden") or not key or key in excluded or key in start_filters:
             continue
+        if own_values is not None and key not in own_values:
+            continue        # the product doesn't say; don't claim it fits
         filter_meta[key] = {"name": f.get("filterName", key), "type": f.get("type", ""),
-                            "values": list(f.get("values", []))}
+                            "values": list(f.get("values", []) if own_values is None else own_values[key])}
 
     discovered, discovery_pages = ({}, {})
-    if filter_meta:
+    if filter_meta and own_values is None:
         discovered, discovery_pages = _discover_values(crawler, category_url, location, filter_meta)
-    calls[0] += 5 + DISCOVERY_PAGES
+        calls[0] += 5 + DISCOVERY_PAGES
     learned = 0
     for key, meta in filter_meta.items():
         known = {v.lower() for v in meta["values"]}
@@ -280,7 +487,7 @@ def find_l1_niches(category_url: str, target_price: int, golden_filters: list,
     # single-choice filter the listings across its values should add up to
     # the category; a shortfall means values exist that the scan never saw.
     coverage = []
-    for key, meta in filter_meta.items():
+    for key, meta in filter_meta.items() if own_values is None else ():
         if key in ignored_keys or meta["type"] == "MultiselectAnd":
             continue
         counted = sum(stats[frozenset([o])]["total"] for o in usable if o[0] == key)
@@ -311,13 +518,23 @@ def find_l1_niches(category_url: str, target_price: int, golden_filters: list,
                     specs[key_for[resolved]] = value.strip().lower()
             page_info[u] = {"price": info.get("price"), "specs": specs}
 
-    def page_check(urls):
-        todo = [u for u in dict.fromkeys(urls) if u and u not in page_info]
-        if not todo:
-            return
+    def page_check(urls, retry_unread=False):
+        """Read these listings' pages. Returns how many were fetched from GeM."""
+        todo = [u for u in dict.fromkeys(urls) if u and
+                (u not in page_info or (retry_unread and page_info[u]["price"] is None))]
+        if not todo or health["blocked"]:
+            return 0
         pages, fetched = read_pages(crawler, todo)
         remember(pages)
         calls[0] += fetched
+        read = sum(1 for u in todo if (pages.get(u) or {}).get("price") is not None)
+        if fetched >= BLOCK_PAGE_BATCH and read < 0.2 * len(todo):
+            trouble()
+        return fetched
+
+    def page_price(url):
+        info = page_info.get(url)
+        return info["price"] if info else None
 
     # The pages discovery read are already priced; don't read them twice.
     remember(discovery_pages)
@@ -342,11 +559,17 @@ def find_l1_niches(category_url: str, target_price: int, golden_filters: list,
         return usable_state(state) and f is not None and f > target_price
 
     def checked(state):
-        """Every listing we can see for this niche has been page-read."""
+        """Every listing we can see for this niche has been opened, readable or not."""
         return all(p.get("url") in page_info for p in listings(state)[:LIVE_PRICE_DEPTH])
 
+    def verdict(state):
+        return _judge(stats[state], page_price, target_price)
+
+    def confirmed(state):
+        return verdict(state) == "WIN"
+
     def real_win(state):
-        return wins(state) and checked(state)
+        return verdict(state) in ("WIN", "LIKELY")
 
     def blockers(state):
         return [p for p in listings(state) if eff_price(p) <= target_price]
@@ -358,7 +581,10 @@ def find_l1_niches(category_url: str, target_price: int, golden_filters: list,
 
     def push_children(state):
         # An unchecked win might still be demoted; expand it only once it is.
-        if len(state) >= MAX_DEPTH or not usable_state(state) or wins(state):
+        # A likely win too big to read in full is narrowed until it isn't.
+        refine = wins(state) and real_win(state) and stats[state]["rivals"] > FULL_CHECK_LIMIT
+        if len(state) >= MAX_DEPTH or not usable_state(state) or not listings(state) \
+                or (wins(state) and not refine):
             return
         used = {k for k, _ in state}
         blocking = blockers(state)
@@ -377,7 +603,7 @@ def find_l1_niches(category_url: str, target_price: int, golden_filters: list,
             if any(specs.get(key) == value.lower() for specs in known):
                 continue
             # A broader niche already wins for real with this value alone.
-            if real_win(frozenset([opt])):
+            if confirmed(frozenset([opt])) or (not refine and real_win(frozenset([opt]))):
                 continue
             # Prefer values that knock out blockers whose specs we know, then
             # children whose floor starts closest to the target, then bigger
@@ -385,7 +611,9 @@ def find_l1_niches(category_url: str, target_price: int, golden_filters: list,
             excludes = sum(1 for specs in known if key in specs and specs[key] != value.lower())
             bound = max((x for x in (floor(state), floor(frozenset([opt]))) if x is not None),
                         default=0)
-            heapq.heappush(frontier, (-excludes, -bound, len(child),
+            # Narrowing a win comes after finding wins, smallest filter first.
+            order = (1, stats[frozenset([opt])]["total"]) if refine else (0, 0)
+            heapq.heappush(frontier, (*order, -excludes, -bound, len(child),
                                       -stats[frozenset([opt])]["total"], next(tick), state, opt))
             queued.add(child)
 
@@ -398,7 +626,7 @@ def find_l1_niches(category_url: str, target_price: int, golden_filters: list,
             if depth > 12:
                 # Past the first page: read each survivor's second page too.
                 for s in standing:
-                    if stats[s].get("product_count", 0) < min(stats[s]["total"], LIVE_PRICE_DEPTH):
+                    if stats[s].get("product_count", 0) < min(stats[s]["rivals"], LIVE_PRICE_DEPTH):
                         fuller = query(dict(s), pages=2)
                         if not fuller.get("error") and not fuller.get("ignored"):
                             stats[s] = fuller
@@ -456,6 +684,30 @@ def find_l1_niches(category_url: str, target_price: int, golden_filters: list,
                             f"{sum(1 for s in stats if real_win(s))} page-verified wins, "
                             f"{len(page_info)} product pages read")
 
+    # ── Read whole niches ────────────────────────────────────────────────
+    # The cheapest listings by search price aren't the only ones that can be
+    # stale: any listing in the niche may have dropped under the target. Only
+    # reading all of them confirms a win, so do that where it is affordable,
+    # widest niche first.
+    pages_left = CONFIRM_PAGE_BUDGET
+    small = sorted((s for s in stats if wins(s) and stats[s]["rivals"] <= FULL_CHECK_LIMIT),
+                   key=lambda s: -stats[s]["total"])
+    for s in small:
+        if health["blocked"] or pages_left <= 0 or sum(map(confirmed, stats)) >= CONFIRM_TARGET:
+            break
+        if any(o < s and confirmed(o) for o in stats):
+            continue
+        if len(stats[s]["products"]) < stats[s]["rivals"]:
+            fuller = query(dict(s), pages=math.ceil(stats[s]["total"] / _SMALLEST_PAGE))
+            if fuller.get("error") or fuller.get("ignored"):
+                continue
+            stats[s] = fuller
+        urls = [p["url"] for p in listings(s) if p.get("url")]
+        for i in range(0, len(urls), LIVE_PRICE_DEPTH):
+            if not wins(s):
+                break           # someone undercuts; no need to read the rest
+            pages_left -= page_check(urls[i:i + LIVE_PRICE_DEPTH], retry_unread=True)
+
     # Stopped with combinations still queued: more wins may exist, and the
     # result must not read as if the search were exhaustive.
     budget_exhausted = bool(frontier) and spent >= COMBINATION_BUDGET
@@ -464,24 +716,39 @@ def find_l1_niches(category_url: str, target_price: int, golden_filters: list,
                 + (f"; budget spent with {len(frontier)} combinations unexplored" if budget_exhausted else ""))
 
     # ── Pick what to report ─────────────────────────────────────────────
-    winning = [s for s in stats if real_win(s)]
-    winning = [s for s in winning if not any(o < s for o in winning)]   # broadest only
-    # Most buyers first: a bigger niche is more search traffic led; then headroom.
-    winning.sort(key=lambda s: (-stats[s]["total"], -(floor(s) - target_price), len(s)))
+    # Broadest only -- but a likely win doesn't hide a narrower confirmed one.
+    sure = [s for s in stats if confirmed(s)]
+    winning = [s for s in sure if not any(o < s for o in sure)]
+    likely = [s for s in stats if verdict(s) == "LIKELY"]
+    winning += [s for s in likely if not any(o < s for o in sure + likely)]
+    # Confirmed first, then most buyers: a bigger niche is more search traffic led.
+    winning.sort(key=lambda s: (not confirmed(s), -stats[s]["total"], -(floor(s) - target_price), len(s)))
     winning = winning[:MAX_REPORTED]
+
+    unverified = [s for s in stats if verdict(s) == "UNVERIFIED"]
+    unverified = [s for s in unverified if not any(o < s for o in sure + likely + unverified)]
+    unverified.sort(key=lambda s: -stats[s]["total"])
+    unverified = unverified[:UNVERIFIED_SHOWN]
+    # Niches where the seller's listing is the only one: nobody to beat.
+    alone = [s for s in stats if s and usable_state(s) and own_id and stats[s]["rivals"] == 0]
+    alone = [{**start_filters, **dict(s)} for s in alone if not any(o < s for o in alone)]
 
     failed = sum(1 for s in stats if stats[s].get("error"))
     partial = []
     if not winning:
-        blocked = [s for s in stats if s and usable_state(s) and not wins(s)]
-        blocked.sort(key=lambda s: (-(floor(s) or 0), len(s)))
-        partial = blocked[:PARTIALS_SHOWN]
+        beaten = [s for s in stats if s and usable_state(s) and listings(s) and not wins(s)]
+        beaten.sort(key=lambda s: (-(floor(s) or 0), len(s)))
+        partial = beaten[:PARTIALS_SHOWN]
         page_check([p["url"] for s in partial for p in listings(s)[:LIVE_PRICE_DEPTH] if p.get("url")])
 
     chosen = winning + partial
+    verdicts = {s: verdict(s) for s in chosen}
     page_prices = {u: info["price"] for u, info in page_info.items()}
-    for s in chosen:
+    for s in chosen + unverified:
+        real_floor = floor(s)
         _reprice_from_pages(stats[s], page_prices)
+        stats[s]["min_price"] = real_floor
+        stats[s]["priceCheck"]["listings"] = stats[s]["rivals"]
 
     # ── Assemble the answer ─────────────────────────────────────────────
     def path_order(state):
@@ -519,11 +786,11 @@ def find_l1_niches(category_url: str, target_price: int, golden_filters: list,
     paths = []
     for s in chosen:
         r = stats[s]
-        won = r["min_price"] is not None and r["min_price"] > target_price
+        won = verdicts[s] in ("WIN", "LIKELY")
         paths.append({
             "iterations": iterations(s, won),
             "activeFilters": {**start_filters, **dict(s)},
-            "status": "WIN" if won else "PARTIAL",
+            "status": verdicts[s] if won else "PARTIAL",
             "isUntapped": False,
             "nicheMinPrice": r["min_price"],
             "totalProducts": r["total"],
@@ -532,16 +799,30 @@ def find_l1_niches(category_url: str, target_price: int, golden_filters: list,
             "chainLength": len(s) + len(start_filters),
             "competitorInsights": extract_competitor_insights(r.get("products") or [], target_price),
         })
-    # A page check can take a win away; winners first, broadest first.
-    paths.sort(key=lambda p: (p["status"] != "WIN", p["chainLength"], -(p["totalProducts"] or 0)))
+    found = {p["status"] for p in paths}
+    status = ("WIN" if "WIN" in found else "LIKELY" if "LIKELY" in found
+              else "UNREACHABLE" if health["blocked"]
+              else "UNVERIFIED" if unverified else "PARTIAL")
 
     floors = [p["nicheMinPrice"] for p in paths if p["nicheMinPrice"]]
     return {
         "winningPaths": paths,
         "totalPaths": len(paths),
-        "unconfirmedPaths": [],
+        "unconfirmedPaths": [{
+            "activeFilters": {**start_filters, **dict(s)},
+            "nicheMinPrice": stats[s]["min_price"],
+            "totalProducts": stats[s]["total"],
+            "priceCheck": stats[s]["priceCheck"],
+        } for s in unverified],
+        "aloneIn": alone[:PARTIALS_SHOWN],
+        "product": product,
+        "blocked": health["blocked"],
+        "checkedAt": time.time(),
         "totalApiCalls": calls[0],
-        "status": "WIN" if any(p["status"] == "WIN" for p in paths) else "PARTIAL",
+        "status": status,
+        **({"error": True, "errorReason": "GeM started refusing requests partway through the search. "
+                                          "Wait a few minutes and try again."}
+           if status == "UNREACHABLE" else {}),
         "goldenFilterCount": len(filter_meta),
         "elapsed": round(time.time() - t_start, 1),
         "bestAchievablePrice": max(floors) if floors else None,

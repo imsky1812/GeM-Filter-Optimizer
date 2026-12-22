@@ -920,19 +920,25 @@ class GeMCrawler:
 
         collect(catalogs)
 
-        # Page 2, for better seller diversity. Optional: a failure here leaves
-        # page 1's answer intact rather than sinking the verification.
-        if max_pages > 1 and total > len(catalogs):
+        # Further pages. Optional: a failure here leaves what was read intact
+        # rather than sinking the verification.
+        page, got = 1, len(catalogs)
+        while page < max_pages and got < total:
+            page += 1
             try:
-                query_params["page"] = 2
-                json_text2 = _extract_json_text(
+                query_params["page"] = page
+                more_text = _extract_json_text(
                     await self._bm.fetch_async(f"{base_url}?{urlencode(query_params)}",
                                                timeout=15000, retries=2)
                 )
-                if json_text2:
-                    collect(json.loads(json_text2).get("catalogs", []))
+                more = json.loads(more_text).get("catalogs", []) if more_text else []
             except Exception as e:
-                logger.info(f"[Crawler] Page 2 skipped for {base_url}: {e}")
+                logger.info(f"[Crawler] Page {page} skipped for {base_url}: {e}")
+                break
+            if not more:
+                break
+            collect(more)
+            got += len(more)
 
         # Did GeM actually apply our filters? An unrecognised key is silently
         # dropped, and the response then describes the whole category -- a
@@ -1493,8 +1499,10 @@ class GeMCrawler:
                     seen_values[filter_name].add(spec_value)
                     filter_by_name[filter_name]["values"].append(spec_value)
 
-        # Remove filters with no values
-        return [f for f in filters if f.get("values")]
+        # A golden filter stays even when the sampled pages showed no value for
+        # it: dropping it hides a real GeM filter from the search, which can
+        # learn its values from the seller's product or from other listings.
+        return [f for f in filters if f.get("values") or f.get("isGolden")]
 
     # ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
     # UTILITIES
