@@ -37,7 +37,7 @@ The backend needs about **1.5–2 GB of memory** for Chromium and the search.
 | Render / Koyeb / Railway free | ❌ | About 512 MB, too small for Chromium. |
 
 > **Unproven:** GeM may refuse traffic from cloud servers. Run a real scan
-> from the server (step 6 below) before relying on any host.
+> from the server (end of section 2 below) before relying on any host.
 
 ## 1. Create the Oracle Cloud VM
 

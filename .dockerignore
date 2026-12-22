@@ -1,0 +1,26 @@
+# Build context for the root Dockerfile, which copies frontend/ and backend/.
+
+# Secrets and local settings
+**/.env
+**/.env.*
+**/.vercel
+
+# Installed or built inside the image. A Windows node_modules copied over the
+# image's own would also break the frontend build.
+**/node_modules
+**/dist
+**/venv
+**/.venv
+**/__pycache__
+**/*.pyc
+**/.pytest_cache
+
+# Not needed at runtime
+**/*.log
+**/test_*.py
+.git
+.claude
+docs
+deploy
+*.json
+*.md
